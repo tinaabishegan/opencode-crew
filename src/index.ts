@@ -1,8 +1,11 @@
 import { homedir } from "node:os"
+import { join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { fromContext, type CrewDeps } from "./crew/deps.ts"
 import { startObserver } from "./crew/observe.ts"
 import { createRoots, type Roots } from "./crew/roots.ts"
+import { SKILL_IDS, loadBundledSkills, registerSkills } from "./crew/skills.ts"
 import { registerRpc, type ActInput, type ActResult, type CrewRpcApi } from "./rpc.ts"
 
 /**
@@ -35,7 +38,14 @@ interface Hub {
   stopObserver: (() => void) | null
   emitters: Set<Emitter>
   refs: number
+  /** Bundled skills registered by the most recent setup (for crew_status). */
+  skills: { registered: string[]; missing: string[] }
   emit(event: string, data: Record<string, unknown>): Promise<void>
+}
+
+/** Directory of the bundled `skills/` folder, next to `src/` in the plugin package. */
+function bundledSkillsDir(): string {
+  return fileURLToPath(new URL("../skills/", import.meta.url))
 }
 
 function hubStore(): Record<string, unknown> {
@@ -82,6 +92,7 @@ function createHub(deps: CrewDeps): Hub {
     emitters,
     refs: 0,
     stopObserver: null,
+    skills: { registered: [], missing: [...SKILL_IDS] },
     api: null as unknown as CrewRpcApi,
     async emit(event, data) {
       const list = [...hub.emitters]
@@ -120,6 +131,27 @@ export default Plugin.define({
     myHub.refs += 1
 
     const reg = await registerRpc(ctx, myHub.api)
+
+    // Bundled role skills: `skills/` files are the source of truth. Register
+    // them once per plugin instance; a missing or rejected file is logged and
+    // kept in `missing` so crew_status can show it in its smoke-check line.
+    const skillsDir = bundledSkillsDir()
+    const bundled = await loadBundledSkills(skillsDir)
+    for (const id of bundled.missing) deps.log.warn(`bundled skill file missing: ${id} (${join(skillsDir, id, "SKILL.md")})`)
+    let registeredSkills: string[] = []
+    let missingSkills: string[] = [...bundled.missing]
+    if (bundled.length > 0) {
+      try {
+        const skillsReg = await registerSkills(ctx, bundled)
+        registeredSkills = bundled.map((s) => s.id)
+        missingSkills = skillsReg.missing
+      } catch (err) {
+        deps.log.warn(`skill registration failed: ${errorText(err)}`)
+        missingSkills = [...SKILL_IDS]
+      }
+    }
+    myHub.skills = { registered: registeredSkills, missing: missingSkills }
+
     const emitter: Emitter = {
       emit: (event, data) => reg.events.emit(event, data),
       dispose: () => reg.dispose(),
