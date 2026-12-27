@@ -60,6 +60,7 @@ export interface BriefTask {
   title: string
   brief: string
   files: string[]
+  role?: "developer" | "researcher"
 }
 
 export interface BriefWorktree {
@@ -93,16 +94,22 @@ export function buildBrief(task: BriefTask, worktree: BriefWorktree | null, extr
     if (worktree.directory) out.push(`- Worktree directory: \`${worktree.directory}\``)
     out.push("- Stay inside the worktree. Never `git push`.")
     out.push("- Commit your work on your branch when done, with a clear message, and leave the worktree clean.")
+  } else if (task.role === "researcher") {
+    out.push("- Project checkout, read-only investigation. Do not edit files, create branches, commit or push.")
   } else {
     out.push("- Project checkout, no separate worktree. Do not create branches, commit or push unless the brief says so.")
   }
   out.push("")
 
   out.push("## When you finish")
-  out.push("- Workers: commit your work on your branch and report what changed, what you ran and what is left.")
-  out.push(
-    `- Reviewers and QA agents: call \`crew_verdict\` when done with \`{ taskID: "${task.id}", verdict: "pass" | "fail", notes, checks? }\`. Ending without a verdict counts as a failure.`,
-  )
+  if (task.role === "researcher") {
+    out.push("- Researchers: report findings with file:line citations, confidence and open questions.")
+  } else {
+    out.push("- Workers: commit your work on your branch and report what changed, what you ran and what is left.")
+    out.push(
+      `- Reviewers and QA agents: call \`crew_verdict\` when done with \`{ taskID: "${task.id}", verdict: "pass" | "fail", notes, checks? }\`. Ending without a verdict counts as a failure.`,
+    )
+  }
   out.push("")
 
   out.push("## Presence")

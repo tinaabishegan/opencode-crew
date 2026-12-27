@@ -298,7 +298,15 @@ export function createRoots(deps: CrewDeps): Roots {
     }
 
     // 3. Persisted tasks and model overrides.
-    for (const t of storedTasks) applyTask(root, t)
+    for (const t of storedTasks) {
+      applyTask(root, t)
+      if (t.worktree) {
+        for (const sid of [t.workerSessionID, t.reviewerSessionID, t.qaSessionID]) {
+          const agent = sid ? root.agents.get(sid) : undefined
+          if (agent) agent.worktree = { name: t.worktree.name, branch: t.worktree.branch, directory: t.worktree.directory }
+        }
+      }
+    }
 
     // 4. Rebuild pending asks and Needs you from live permissions and forms.
     for (const sid of seen) {

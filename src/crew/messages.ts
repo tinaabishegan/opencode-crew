@@ -1,4 +1,5 @@
 import type { CrewDeps } from "./deps.ts"
+import type { CrewTask } from "./types.ts"
 
 /**
  * Coordinator wake-ups (spec §8.7, §8.8). Worker asks and worker completions
@@ -28,6 +29,16 @@ export async function wakeCoordinator(deps: CrewDeps, rootID: string, text: stri
     }
   }
   return false
+}
+
+/**
+ * Wake line for a worker that finished its task: names the worker and branch
+ * and points at crew_review (spec §8.7).
+ */
+export function workerFinishedWake(task: CrewTask, agentName?: string): string {
+  const who = typeof agentName === "string" && agentName.trim().length > 0 ? agentName.trim() : `the worker for ${task.id}`
+  const branch = task.worktree?.branch ? ` (branch ${task.worktree.branch})` : ""
+  return `Crew: ${who} finished ${task.id}${branch}. Call crew_review to start review.`
 }
 
 export interface WakeQueue {

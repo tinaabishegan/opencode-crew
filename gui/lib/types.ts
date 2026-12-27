@@ -73,6 +73,7 @@ export interface CrewTask {
   title: string
   brief: string
   files: string[]
+  role?: "developer" | "researcher"
   stage: TaskStage
   health: "ok" | "stalled"
   stalledReason?: string

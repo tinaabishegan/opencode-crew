@@ -66,6 +66,8 @@ export interface CrewTask {
   brief: string
   /** Advisory ownership list from crew_dispatch. */
   files: string[]
+  /** Dispatch role: developers get a worktree; researchers run read-only in the checkout. */
+  role?: "developer" | "researcher"
   stage: TaskStage
   health: TaskHealth
   /** "worker session missing" | "worktree missing" | "worker failed" */

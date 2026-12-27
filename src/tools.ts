@@ -185,7 +185,52 @@ export function crewEscalateTool(engine: CrewEngine): ToolDef {
   }
 }
 
+const DISPATCH_SCHEMA = {
+  type: "object",
+  properties: {
+    title: {
+      type: "string",
+      minLength: 1,
+      description: "Short task title (it becomes the task branch slug, e.g. Add API tests → crew/T-1-add-api-tests).",
+    },
+    brief: {
+      type: "string",
+      minLength: 1,
+      description: "What to build or investigate, constraints, and how done is checked. The worker reads this as its task brief.",
+    },
+    role: {
+      type: "string",
+      enum: ["developer", "researcher"],
+      description:
+        'Default "developer": own git worktree and branch, commits the change. "researcher": read-only investigation in the main checkout, no worktree.',
+    },
+    files: {
+      type: "array",
+      items: { type: "string" },
+      description: "Advisory file ownership claim (e.g. [\"src/auth.ts\"]). Developer dispatch is refused if it overlaps another active task's claim.",
+    },
+  },
+  required: ["title", "brief"],
+  additionalProperties: false,
+} as const
+
+export function crewDispatchTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "dispatch",
+    description:
+      "Coordinator: start a task with a worker. Developers get their own git worktree + branch, a crew-developer session in it, and the task brief; researchers run read-only in the root checkout with crew-researcher. Returns { taskID, sessionID, branch?, model } immediately (stage building). Refuses beyond roles.developer.maxParallel active developers and when files overlap another active task.",
+    input: DISPATCH_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.dispatch(context.sessionID, input),
+  }
+}
+
 /** Every Crew tool for the current build; later tasks extend this list. */
 export function crewToolDefs(engine: CrewEngine): ToolDef[] {
-  return [crewUpdateTool(engine), crewModelTool(engine), crewDecideTool(engine), crewEscalateTool(engine)]
+  return [
+    crewUpdateTool(engine),
+    crewModelTool(engine),
+    crewDecideTool(engine),
+    crewEscalateTool(engine),
+    crewDispatchTool(engine),
+  ]
 }

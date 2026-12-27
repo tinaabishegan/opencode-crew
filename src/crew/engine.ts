@@ -3,12 +3,15 @@ import { DEFAULT_CONFIG, loadCrewConfig } from "./config.ts"
 import { oneLine } from "./describe.ts"
 import { CANCELLED_ANSWER, DISMISSED_ANSWER, createEscalations, type Escalations } from "./escalate.ts"
 import { createWakeQueue, wakeCoordinator } from "./messages.ts"
-import { resolveModel, validateModel } from "./models.ts"
-import { addAsk, applyEvent, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
+import { formatModel, resolveModel, validateModel } from "./models.ts"
+import { buildBrief } from "./prompts.ts"
+import { addAsk, appendFeed, applyEvent, applyTask, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
+import { activeDeveloperTasks, newTask, nextTaskID, normalizeClaim, overlappingTask } from "./tasks.ts"
+import { createTaskWorktree, currentBranch, developerSessionPermissions, removeTaskWorktree, slugify, type TaskWorktree } from "./worktrees.ts"
 import type { CrewDeps } from "./deps.ts"
 import type { Roots } from "./roots.ts"
 import type { ActResult } from "../rpc.ts"
-import type { CrewConfig, CrewEvent, ModelRef, PendingAsk, RoleKey, RoleModel } from "./types.ts"
+import type { CrewConfig, CrewEvent, CrewTask, ModelRef, PendingAsk, RoleKey, RoleModel } from "./types.ts"
 
 /**
  * Crew workflow engine: the only place that mutates a root on behalf of a tool
@@ -86,6 +89,31 @@ export interface DecideResult {
   error?: string
 }
 
+export type DispatchRole = "developer" | "researcher"
+
+export interface DispatchInput {
+  title: string
+  brief: string
+  role?: DispatchRole
+  files?: string[]
+}
+
+export interface DispatchData {
+  taskID: string
+  sessionID: string
+  role: DispatchRole
+  label: string
+  branch?: string
+  directory?: string
+  model?: string
+}
+
+export interface DispatchResult {
+  ok: boolean
+  content: string
+  data?: DispatchData
+}
+
 export interface CrewEngine {
   /** Set an agent's agent-written presence headline (`crew_update`). */
   presence(root: RootState, sessionID: string, note: string, now: number): Promise<boolean>
@@ -117,6 +145,8 @@ export interface CrewEngine {
   ): Promise<ActResult>
   /** Feed host events into waiting escalations (called for every observed event). */
   onCrewEvent(root: RootState, ev: CrewEvent): Promise<void>
+  /** `crew_dispatch` tool: create a task and its worker session (developer worktree or researcher). */
+  dispatch(sessionID: string, input: unknown): Promise<DispatchResult>
   /** Send one synthetic wake-up message to the coordinator (retries once, logs failures). */
   wake(root: RootState, text: string): Promise<void>
   /** Flush queued coordinator wakes now (one root, or all); tests and shutdown. */
@@ -482,6 +512,192 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     await escalations.onEvent(root, ev)
   }
 
+  const dispatch: CrewEngine["dispatch"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return {
+        ok: false,
+        content: "crew_dispatch is the coordinator's tool: only the coordinator session can dispatch work to the crew.",
+      }
+    }
+    const title = typeof input.title === "string" ? input.title.trim() : ""
+    if (!title) {
+      return { ok: false, content: "crew_dispatch needs a non-empty title: one short line naming the task." }
+    }
+    const brief = typeof input.brief === "string" ? input.brief.trim() : ""
+    if (!brief) {
+      return { ok: false, content: "crew_dispatch needs a non-empty brief: what to build or investigate, constraints and how done is checked." }
+    }
+    const roleIn = typeof input.role === "string" && input.role.trim().length > 0 ? input.role.trim() : "developer"
+    if (roleIn !== "developer" && roleIn !== "researcher") {
+      return {
+        ok: false,
+        content: `unknown role "${roleIn}": use "developer" (default, own worktree) or "researcher" (read-only, main checkout).`,
+      }
+    }
+    const role: DispatchRole = roleIn
+    const files: string[] = []
+    if (input.files !== undefined) {
+      if (!Array.isArray(input.files)) {
+        return { ok: false, content: "files must be an array of path strings (the task's advisory ownership list)." }
+      }
+      const seen = new Set<string>()
+      for (const f of input.files) {
+        if (typeof f !== "string") return { ok: false, content: "files must contain only path strings." }
+        const n = normalizeClaim(f)
+        if (!n || seen.has(n)) continue
+        seen.add(n)
+        files.push(n)
+      }
+    }
+
+    const config = await loadConfig(root)
+    const coordinator = await coordinatorModelOf(root)
+    const resolved = effectiveModels(root, config, coordinator)[role]
+    let model: ModelRef | null = null
+    if (resolved.model) {
+      const catalog = await deps.models()
+      const check = validateModel(resolved.model, catalog)
+      if (!check.ok) {
+        return {
+          ok: false,
+          content: `cannot dispatch a ${role}: the ${role} model "${resolved.model}" is unavailable. ${check.error}`,
+        }
+      }
+      model = check.model
+    } else {
+      model = coordinator
+    }
+    const modelLabel = model ? formatModel(model) : "coordinator's model"
+
+    if (role === "developer") {
+      const active = activeDeveloperTasks(root.tasks)
+      if (active.length >= config.roles.developer.maxParallel) {
+        return {
+          ok: false,
+          content: `developer limit reached (maxParallel ${config.roles.developer.maxParallel}): ${active.length} active developer tasks (${active.map((t) => t.id).join(", ")}). Wait for one to land or raise roles.developer.maxParallel in .opencode/crew.json.`,
+        }
+      }
+      const clash = overlappingTask(root.tasks, files)
+      if (clash) {
+        const shared = files.filter((f) => clash.files.some((cf) => normalizeClaim(cf) === f))
+        return {
+          ok: false,
+          content: `files overlap with ${clash.id} (${clash.title}): ${shared.join(", ")}. Split the work or wait until ${clash.id} lands.`,
+        }
+      }
+    }
+
+    const taskID = nextTaskID(root.tasks)
+    const slug = slugify(title)
+    const name = `@${slug}`
+    const rootRec = await deps.sessions.get(root.rootID)
+    const projectID = rootRec?.projectID ?? deps.projectID ?? ""
+
+    let worktree: TaskWorktree | undefined
+    if (role === "developer") {
+      const target = (typeof config.merge.target === "string" ? config.merge.target.trim() : "") || (await currentBranch(deps, root.directory)) || ""
+      if (!target) {
+        return {
+          ok: false,
+          content: `cannot determine the merge target for a worktree: the checkout at ${root.directory} has no current branch. Set merge.target in .opencode/crew.json.`,
+        }
+      }
+      if (!projectID) {
+        return { ok: false, content: "cannot create a worktree: the coordinator session has no project id." }
+      }
+      try {
+        worktree = await createTaskWorktree(deps, {
+          sourceDirectory: root.directory,
+          projectID,
+          branchPrefix: config.worktrees.branchPrefix,
+          taskID,
+          slug,
+          target,
+        })
+      } catch (err) {
+        return { ok: false, content: `could not create the worktree for ${taskID}: ${errText(err)}` }
+      }
+    }
+
+    const permissions = role === "developer" && worktree ? developerSessionPermissions() : undefined
+    let session
+    try {
+      session = await deps.sessions.create({
+        title: name,
+        agent: role === "developer" ? config.roles.developer.agent : config.roles.researcher.agent,
+        ...(model ? { model: { ...model } } : {}),
+        location: { directory: worktree ? worktree.directory : root.directory },
+        metadata: { crew: { rootID: root.rootID, taskID, role, parentID: root.rootID, label: slug } },
+        ...(permissions ? { permissions } : {}),
+      })
+    } catch (err) {
+      if (worktree) await removeTaskWorktree(deps, worktree, projectID)
+      return { ok: false, content: `could not create the ${role} session for ${taskID}: ${errText(err)}` }
+    }
+
+    const now = deps.now()
+    const task: CrewTask = newTask({ id: taskID, rootID: root.rootID, title, brief, files, role, now })
+    task.workerSessionID = session.id
+    if (model) task.model = { ...model }
+    if (worktree) task.worktree = { ...worktree }
+
+    const extra =
+      role === "developer"
+        ? `You are @crew-develop: load and follow \`@crew-develop\` before starting. Work only in this worktree on branch \`${worktree!.branch}\`. Commit your work on the branch, leave the worktree clean, never \`git push\`, and report what changed, what you ran and what is left when done.`
+        : `You are @crew-research: load and follow \`@crew-research\` before starting. This is read-only investigation in the project checkout at \`${root.directory}\`: do not edit files, create branches or commit. Return findings with file:line citations, confidence and open questions.`
+    const briefText = buildBrief(task, worktree ? { branch: worktree.branch, directory: worktree.directory } : null, extra)
+    try {
+      await deps.sessions.prompt(session.id, briefText)
+    } catch (err) {
+      if (worktree) await removeTaskWorktree(deps, worktree, projectID)
+      return { ok: false, content: `could not start the ${role} for ${taskID}: ${errText(err)}` }
+    }
+
+    applyEvent(
+      root,
+      {
+        id: `dispatch:${session.id}`,
+        type: "session.created",
+        at: now,
+        data: {
+          sessionID: session.id,
+          ...(session.parentID ? { parentID: session.parentID } : {}),
+          title: session.title,
+          agent: session.agent,
+          ...(session.model ? { model: session.model } : {}),
+          metadata: session.metadata,
+        },
+      },
+      now,
+    )
+    const worker = root.agents.get(session.id)
+    if (worker) {
+      if (worktree) worker.worktree = { name: worktree.name, branch: worktree.branch, directory: worktree.directory }
+    }
+    applyTask(root, task)
+    appendFeed(root, { at: now, sessionID: session.id, agentName: name, role, kind: "status", text: `Dispatched ${name} (${taskID})` })
+    await roots.persist(root)
+    await roots.publish(root, false)
+
+    const content = worktree
+      ? `Dispatched ${name} (${taskID}) — session ${session.id}, branch ${worktree.branch}, worktree ${worktree.directory}, model ${modelLabel}. Call crew_review when the worker reports done.`
+      : `Dispatched ${name} (${taskID}) — session ${session.id}, researcher (@crew-research) in ${root.directory}, model ${modelLabel}. The researcher reports findings and has no worktree.`
+    return {
+      ok: true,
+      content,
+      data: {
+        taskID,
+        sessionID: session.id,
+        role,
+        label: slug,
+        ...(worktree ? { branch: worktree.branch, directory: worktree.directory } : {}),
+        model: model ? formatModel(model) : modelLabel,
+      },
+    }
+  }
+
   const wake: CrewEngine["wake"] = async (root, text) => {
     await wakeCoordinator(deps, root.rootID, text)
   }
@@ -500,6 +716,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     escalateFor,
     resolvePermission,
     onCrewEvent,
+    dispatch,
     wake,
     flushWakes: (rootID) => wakes.flush(rootID),
     dispose: () => wakes.dispose(),
