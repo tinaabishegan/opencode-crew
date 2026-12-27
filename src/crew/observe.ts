@@ -93,6 +93,13 @@ export const OBSERVED_EVENT_TYPES: readonly string[] = [
 const OBSERVED = new Set<string>(OBSERVED_EVENT_TYPES)
 const LRU_LIMIT = 500
 const COALESCE_MS = 50
+const PERSIST_RETRY_MS = 2000
+const MAX_PERSIST_RETRIES = 5
+
+export interface ObserveOptions {
+  /** Base delay before retrying a failed state persist (default 2000 ms; doubles per attempt). */
+  persistRetryMs?: number
+}
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -108,9 +115,14 @@ function crewRootOfSession(info: SessionRecord): string | undefined {
   return crewRootFromMetadata(info.metadata)
 }
 
-export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHandlers = {}): () => void {
+export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHandlers = {}, options: ObserveOptions = {}): () => void {
   const abort = new AbortController()
   let stopped = false
+  const persistRetryMs =
+    typeof options.persistRetryMs === "number" && Number.isFinite(options.persistRetryMs) && options.persistRetryMs > 0
+      ? options.persistRetryMs
+      : PERSIST_RETRY_MS
+  const persistRetries = new Map<string, ReturnType<typeof setTimeout>>()
 
   // Per-root LRU of seen event ids (500 each).
   const seen = new Map<string, { ids: Set<string>; order: string[] }>()
@@ -146,6 +158,50 @@ export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHan
   let microtaskQueued = false
   let lastFlush = 0
 
+  function clearPersistRetry(rootID: string): void {
+    const t = persistRetries.get(rootID)
+    if (t !== undefined) {
+      clearTimeout(t)
+      persistRetries.delete(rootID)
+    }
+  }
+
+  /**
+   * Storage failure retry: when a persist fails the in-memory state is kept
+   * and `root.persistError` drives the panel's "state not saved" banner. Retry
+   * the full persist with exponential backoff for a few attempts; the next
+   * transition also persists everything again on its own.
+   */
+  function schedulePersistRetry(root: RootState, attempt: number): void {
+    if (stopped || attempt > MAX_PERSIST_RETRIES) return
+    if (persistRetries.has(root.rootID)) return
+    const delay = persistRetryMs * 2 ** (attempt - 1)
+    const retryTimer = setTimeout(() => {
+      persistRetries.delete(root.rootID)
+      if (stopped || !root.persistError) return
+      void roots
+        .persist(root)
+        .then((ok) => {
+          if (stopped) return
+          if (ok) {
+            // Let the panel refresh so the "state not saved" banner clears.
+            void roots.publish(root, false).catch((err: unknown) => warn(`publish failed: ${String(err)}`))
+          } else {
+            schedulePersistRetry(root, attempt + 1)
+          }
+        })
+        .catch((err: unknown) => {
+          warn(`persist retry failed: ${String(err)}`)
+          schedulePersistRetry(root, attempt + 1)
+        })
+    }, delay)
+    // Do not keep the process alive just for a storage retry.
+    if (typeof retryTimer === "object" && retryTimer !== null && "unref" in retryTimer && typeof (retryTimer as { unref?: () => void }).unref === "function") {
+      ;(retryTimer as { unref: () => void }).unref()
+    }
+    persistRetries.set(root.rootID, retryTimer)
+  }
+
   function flush(): void {
     if (timer) {
       clearTimeout(timer)
@@ -155,7 +211,14 @@ export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHan
     const batch = pending
     pending = new Map()
     for (const { root, needsChanged } of batch.values()) {
-      void roots.persist(root).catch((err: unknown) => warn(`persist failed: ${String(err)}`))
+      void roots
+        .persist(root)
+        .then((ok) => {
+          if (stopped) return
+          if (ok) clearPersistRetry(root.rootID)
+          else schedulePersistRetry(root, 1)
+        })
+        .catch((err: unknown) => warn(`persist failed: ${String(err)}`))
       void roots.publish(root, needsChanged).catch((err: unknown) => warn(`publish failed: ${String(err)}`))
     }
   }
@@ -288,6 +351,8 @@ export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHan
     if (stopped) return
     stopped = true
     abort.abort()
+    for (const t of persistRetries.values()) clearTimeout(t)
+    persistRetries.clear()
     if (pending.size > 0) flush()
     void run.catch(() => {})
   }

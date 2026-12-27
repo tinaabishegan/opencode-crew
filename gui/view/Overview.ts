@@ -624,6 +624,21 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
         ]),
       )
     }
+    if (snap.persistError) {
+      topItems.push(
+        ui.box(
+          { key: "crew-persist-banner", pad: 6, px: 8, radius: 6, fill: "status-warning-bg", border: "status-warning", borderWidth: 1 },
+          [
+            ui.text(`State not saved: ${snap.persistError}`, {
+              size: 11,
+              color: "status-warning",
+              wrap: true,
+              help: "Crew keeps the in-memory state and saves it on the next successful write.",
+            }),
+          ],
+        ),
+      )
+    }
     topItems.push(
       renderNeedsYou(view, {
         snap,

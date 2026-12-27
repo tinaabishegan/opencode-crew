@@ -167,14 +167,30 @@ export function canMerge(task: CrewTask): MergeGate {
   }
 }
 
+/** Mark a task stalled with a reason (its stage is kept). Returns true when the marker changed. */
+export function setStalled(task: CrewTask, reason: string): boolean {
+  const next = String(reason ?? "").trim() || "stalled"
+  if (task.health === "stalled" && task.stalledReason === next) return false
+  task.health = "stalled"
+  task.stalledReason = next
+  return true
+}
+
+/** Clear a stall marker (retry, abandon, merge progress). Returns true when something was cleared. */
+export function clearStalled(task: CrewTask): boolean {
+  if (task.health !== "stalled" && task.stalledReason === undefined) return false
+  task.health = "ok"
+  task.stalledReason = undefined
+  return true
+}
+
 /** Record a successful merge: the task is now in QA, with a fresh QA record. */
 export function markMerged(task: CrewTask, commit: string, now: number): void {
   task.stage = "qa_running"
-  task.health = "ok"
+  clearStalled(task)
   task.merge = { commit }
   task.qa = { status: "running", commands: [], notes: "" }
   task.failure = undefined
-  task.stalledReason = undefined
   task.time.updatedAt = now
 }
 
@@ -186,8 +202,7 @@ export function markMerged(task: CrewTask, commit: string, now: number): void {
 export function abandonTask(task: CrewTask, now: number): boolean {
   if (isTerminal(task)) return false
   task.stage = "abandoned"
-  task.health = "ok"
-  task.stalledReason = undefined
+  clearStalled(task)
   task.time.updatedAt = now
   return true
 }
@@ -205,9 +220,8 @@ export function retryTask(task: CrewTask, now: number): boolean {
   task.attempts.push({ attempt: task.attempt, failure: prior, at: now })
   task.attempt += 1
   task.stage = "building"
-  task.health = "ok"
+  clearStalled(task)
   task.failure = undefined
-  task.stalledReason = undefined
   task.review = undefined
   task.merge = undefined
   task.qa = undefined

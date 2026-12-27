@@ -22,17 +22,18 @@ export interface Roots {
   snapshot(sessionID: string): Promise<CrewSnapshot>
   /** All segments for every agent under the root, oldest first, open bars closed at now. */
   timeline(sessionID: string): Promise<AgentSegment[]>
-  persist(root: RootState): Promise<void>
+  /** Persist the root; resolves true on success and false after recording `persistError`. */
+  persist(root: RootState): Promise<boolean>
   publish(root: RootState, needsChanged: boolean): Promise<void>
   all(): RootState[]
   get(sessionID: string): RootState | undefined
   /** Register an already-built root (used by the observer and tests). */
   register(root: RootState): void
   /**
-   * Reconcile hook, called at the end of hydration. Task 20 installs the
-   * stalled-task detection here; until then it is a no-op.
+   * Install the reconcile hook (the engine's stalled-task detection), called at
+   * the end of a fresh hydration before the root is returned.
    */
-  reconcile: ((root: RootState) => Promise<void>) | null
+  setReconciler(fn: ((root: RootState) => Promise<void>) | null): void
   /**
    * Model resolution hook installed by the engine: recomputes the per-role
    * effective models (using the project's crew.json and coordinator model)
@@ -124,10 +125,14 @@ function validTasks(raw: unknown): CrewTask[] {
 export function createRoots(deps: CrewDeps): Roots {
   const map = new Map<string, RootState>()
   const inflight = new Map<string, Promise<RootState>>()
+  let reconciler: ((root: RootState) => Promise<void>) | null = null
 
   const roots: Roots = {
-    reconcile: null,
     resolveModels: null,
+
+    setReconciler(fn) {
+      reconciler = fn
+    },
 
     get(sessionID) {
       return map.get(sessionID)
@@ -182,21 +187,30 @@ export function createRoots(deps: CrewDeps): Roots {
       return segs
     },
 
-    async persist(root: RootState): Promise<void> {
+    async persist(root: RootState): Promise<boolean> {
+      // Snapshot the tasks so the stored record reflects this persist, never
+      // later in-memory mutations (a failed write leaves the previous record).
+      const tasks = JSON.parse(JSON.stringify(root.tasks)) as CrewTask[]
       const record: PersistedRootRecord = {
         schemaVersion: SCHEMA_VERSION,
         rootID: root.rootID,
         title: root.title,
         directory: root.directory,
-        tasks: root.tasks,
-        modelOverrides: root.modelOverrides ?? {},
+        tasks,
+        modelOverrides: { ...(root.modelOverrides ?? {}) },
         updatedAt: deps.now(),
       }
       try {
         await deps.storage.set(STORAGE_PREFIX + root.rootID, record)
+        // The next successful persist clears the "state not saved" banner.
+        root.persistError = undefined
+        return true
       } catch (err) {
-        // Keep going with the in-memory state; Task 20 surfaces this in the panel.
-        logWarn(deps, `persist failed for ${root.rootID}: ${err instanceof Error ? err.message : String(err)}`)
+        // Keep going with the in-memory state; the panel shows a "state not saved" banner.
+        const message = err instanceof Error ? err.message : String(err)
+        root.persistError = message.length > 0 ? message : "storage write failed"
+        logWarn(deps, `persist failed for ${root.rootID}: ${message}`)
+        return false
       }
     },
 
@@ -360,9 +374,9 @@ export function createRoots(deps: CrewDeps): Roots {
 
     map.set(sessionID, root)
 
-    if (roots.reconcile) {
+    if (reconciler) {
       try {
-        await roots.reconcile(root)
+        await reconciler(root)
       } catch (err) {
         logWarn(deps, `hydrate: reconcile failed: ${String(err)}`)
       }

@@ -187,6 +187,8 @@ export interface CrewSnapshot {
   models: Record<RoleKey, RoleModel>
   /** Model catalog ids ("providerID/modelID"), newest snapshot only, capped at 200. */
   availableModels?: string[]
+  /** Set when the last state persist failed; cleared by the next successful persist. */
+  persistError?: string
   totals: { working: number; waiting: number; blocked: number; done: number; failed: number }
 }
 

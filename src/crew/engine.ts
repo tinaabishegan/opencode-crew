@@ -18,6 +18,7 @@ import {
 } from "./messages.ts"
 import { formatModel, resolveModel, validateModel } from "./models.ts"
 import { buildBrief } from "./prompts.ts"
+import { reconcileRoot } from "./reconcile.ts"
 import { addAsk, appendFeed, applyEvent, applyTask, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
 import {
   abandonTask,
@@ -34,6 +35,7 @@ import {
   overlappingTask,
   recordVerdict,
   retryTask,
+  setStalled,
 } from "./tasks.ts"
 import {
   createTaskWorktree,
@@ -278,6 +280,24 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
   roots.resolveModels = modelsFor
 
   const wakes = createWakeQueue(deps)
+
+  // Startup / hydrate reconcile (spec §8.9): classify active tasks whose
+  // current-stage session or worktree disappeared, persist the stalled state
+  // and send ONE coalesced wake listing them.
+  roots.setReconciler(async (root) => {
+    const now = deps.now()
+    const { stalled } = await reconcileRoot(root, deps, now)
+    if (stalled.length === 0) return
+    await roots.persist(root)
+    await roots.publish(root, false)
+    const list = stalled.map((s) => `${s.taskID} (${s.reason})`).join(", ")
+    const n = stalled.length
+    wakes.queue(
+      root.rootID,
+      `Crew: ${n} ${n === 1 ? "task needs" : "tasks need"} attention after restart: ${list}. Use crew_retry or crew_abandon, or crew_status.`,
+    )
+  })
+
   const escalations = createEscalations(deps, {
     onChange: async (root, needsChanged) => {
       await roots.persist(root)
@@ -1501,8 +1521,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
         (isReviewer && task.stage === "reviewing") ||
         (isQa && (task.stage === "qa_running" || task.stage === "merging"))
       if (!active || task.health === "stalled") return
-      task.health = "stalled"
-      task.stalledReason = `${actor} run ${outcome === "failed" ? "failed" : "was interrupted"}`
+      setStalled(task, `${actor} run ${outcome === "failed" ? "failed" : "was interrupted"}`)
       task.time.updatedAt = now
       applyTask(root, task)
       await roots.persist(root)

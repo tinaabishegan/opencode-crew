@@ -34,6 +34,8 @@ export type RootState = {
   models: Record<RoleKey, RoleModel>
   /** Session-scoped model overrides set via crew_model / the Models popover ("providerID/modelID" or null). */
   modelOverrides?: Partial<Record<RoleKey, string | null>>
+  /** Last storage failure message; cleared by the next successful persist. */
+  persistError?: string
   segments: Map<string, AgentSegment[]>
   createdAt: number
 }
@@ -1248,6 +1250,7 @@ export function buildSnapshot(root: RootState, now: number): CrewSnapshot {
     needs: root.needs.map((n) => ({ ...n, ...(n.options ? { options: [...n.options] } : {}) })),
     feed: root.feed.slice(0, MAX_FEED).map((f) => ({ ...f })),
     models,
+    ...(root.persistError ? { persistError: root.persistError } : {}),
     totals,
   }
   // RPC output validation requires plain JSON: strip own `undefined` properties
