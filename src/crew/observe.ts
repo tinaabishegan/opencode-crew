@@ -1,0 +1,240 @@
+import { applyEvent, type RootState } from "./state.ts"
+import type { CrewDeps, SessionRecord } from "./deps.ts"
+import type { Roots } from "./roots.ts"
+import type { CrewEvent } from "./types.ts"
+
+/**
+ * The observer subscribes to the host event stream (plus normalized hook
+ * events from the deps adapter), resolves which root each event belongs to,
+ * dedupes by event id, runs the pure reducer, lets the workflow engine react,
+ * and schedules a persisted + published snapshot.
+ */
+
+export type SessionOutcome = "succeeded" | "failed" | "interrupted"
+
+export interface ObserveHandlers {
+  onEvent?(root: RootState, ev: CrewEvent): void
+  onAsk?(root: RootState, ev: CrewEvent): void
+  onSessionEnd?(root: RootState, sessionID: string, outcome: SessionOutcome): void
+}
+
+export const OBSERVED_EVENT_TYPES: readonly string[] = [
+  "session.created",
+  "session.renamed",
+  "session.archived",
+  "session.deleted",
+  "session.execution.started",
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+  "session.step.started",
+  "session.step.ended",
+  "session.reasoning.started",
+  "session.retry.scheduled",
+  "session.tool.called",
+  "session.tool.progress",
+  "session.tool.success",
+  "session.tool.failed",
+  "session.tool.input.started",
+  "tool.before",
+  "tool.after",
+  "session.text.started",
+  "session.text.delta",
+  "session.text.ended",
+  "permission.asked",
+  "permission.replied",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
+]
+
+const OBSERVED = new Set<string>(OBSERVED_EVENT_TYPES)
+const LRU_LIMIT = 500
+const COALESCE_MS = 50
+
+type Obj = Record<string, unknown>
+const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v)
+const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined)
+
+function crewRootFromMetadata(metadata: unknown): string | undefined {
+  if (!isObj(metadata)) return undefined
+  const crew = isObj(metadata.crew) ? metadata.crew : null
+  return crew ? str(crew.rootID) : undefined
+}
+
+function crewRootOfSession(info: SessionRecord): string | undefined {
+  return crewRootFromMetadata(info.metadata)
+}
+
+export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHandlers = {}): () => void {
+  const abort = new AbortController()
+  let stopped = false
+
+  // Per-root LRU of seen event ids (500 each).
+  const seen = new Map<string, { ids: Set<string>; order: string[] }>()
+  function isDuplicate(rootID: string, id: string | undefined): boolean {
+    if (!id) return false
+    let lru = seen.get(rootID)
+    if (!lru) {
+      lru = { ids: new Set(), order: [] }
+      seen.set(rootID, lru)
+    }
+    if (lru.ids.has(id)) return true
+    lru.ids.add(id)
+    lru.order.push(id)
+    if (lru.order.length > LRU_LIMIT) {
+      const oldest = lru.order.shift()
+      if (oldest !== undefined) lru.ids.delete(oldest)
+    }
+    return false
+  }
+
+  function warn(message: string): void {
+    try {
+      deps.log.warn(message)
+    } catch {
+      // ignore
+    }
+  }
+
+  // Coalesced persist + publish: the first change flushes on a microtask,
+  // further changes within 50 ms coalesce into one timer flush.
+  let pending = new Map<string, { root: RootState; needsChanged: boolean }>()
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let microtaskQueued = false
+  let lastFlush = 0
+
+  function flush(): void {
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    lastFlush = Date.now()
+    const batch = pending
+    pending = new Map()
+    for (const { root, needsChanged } of batch.values()) {
+      void roots.persist(root).catch((err: unknown) => warn(`persist failed: ${String(err)}`))
+      void roots.publish(root, needsChanged).catch((err: unknown) => warn(`publish failed: ${String(err)}`))
+    }
+  }
+
+  function schedule(root: RootState, needsChanged: boolean): void {
+    const prev = pending.get(root.rootID)
+    pending.set(root.rootID, { root, needsChanged: needsChanged || (prev?.needsChanged ?? false) })
+    if (stopped) return
+    if (timer || microtaskQueued) return
+    const since = Date.now() - lastFlush
+    if (since >= COALESCE_MS) {
+      microtaskQueued = true
+      queueMicrotask(() => {
+        microtaskQueued = false
+        if (!stopped || pending.size > 0) flush()
+      })
+    } else {
+      timer = setTimeout(() => {
+        timer = null
+        flush()
+      }, COALESCE_MS - since)
+      // Do not keep the process alive just for a publish flush.
+      if (typeof timer === "object" && timer !== null && "unref" in timer && typeof timer.unref === "function") timer.unref()
+    }
+  }
+
+  async function rootIdForSession(sid: string): Promise<string> {
+    for (const r of roots.all()) {
+      if (r.rootID === sid || r.agents.has(sid)) return r.rootID
+    }
+    let cur = sid
+    for (let depth = 0; depth < 12; depth++) {
+      let info: SessionRecord | null = null
+      try {
+        info = await deps.sessions.get(cur)
+      } catch {
+        info = null
+      }
+      if (!info) break
+      const crewRoot = crewRootOfSession(info)
+      if (crewRoot) return crewRoot
+      const parent = info.parentID
+      if (!parent || parent === cur) return cur
+      for (const r of roots.all()) {
+        if (r.rootID === parent || r.agents.has(parent)) return r.rootID
+      }
+      cur = parent
+    }
+    return cur
+  }
+
+  const run = (async () => {
+    try {
+      const stream = deps.events.subscribe([...OBSERVED_EVENT_TYPES], abort.signal)
+      for await (const ev of stream) {
+        if (stopped || abort.signal.aborted) break
+        if (!ev || typeof ev.type !== "string" || !OBSERVED.has(ev.type)) continue
+        const d: Obj = isObj(ev.data) ? ev.data : {}
+        const sid = str(d.sessionID)
+        let rootID: string | undefined
+        if (ev.type === "session.created") {
+          const crewRoot = crewRootFromMetadata(d.metadata)
+          if (crewRoot) {
+            rootID = crewRoot
+          } else if (str(d.parentID)) {
+            rootID = await rootIdForSession(str(d.parentID)!)
+          } else {
+            rootID = sid
+          }
+        } else if (sid) {
+          rootID = await rootIdForSession(sid)
+        }
+        if (!rootID) continue
+        if (isDuplicate(rootID, ev.id)) continue
+
+        let root: RootState
+        try {
+          root = await roots.hydrate(rootID)
+        } catch (err) {
+          warn(`observer hydrate failed for ${rootID}: ${String(err)}`)
+          continue
+        }
+        const now = deps.now()
+        const needsBefore = root.needs.length
+        const changed = applyEvent(root, ev, now)
+        if (!changed) continue
+        const needsChanged = root.needs.length !== needsBefore
+
+        try {
+          handlers.onEvent?.(root, ev)
+        } catch (err) {
+          warn(`onEvent handler failed: ${String(err)}`)
+        }
+        if ((ev.type === "permission.asked" || ev.type === "form.created") && sid && sid !== root.rootID) {
+          try {
+            handlers.onAsk?.(root, ev)
+          } catch (err) {
+            warn(`onAsk handler failed: ${String(err)}`)
+          }
+        }
+        if (sid && (ev.type === "session.execution.succeeded" || ev.type === "session.execution.failed" || ev.type === "session.execution.interrupted")) {
+          const outcome: SessionOutcome =
+            ev.type === "session.execution.succeeded" ? "succeeded" : ev.type === "session.execution.failed" ? "failed" : "interrupted"
+          try {
+            handlers.onSessionEnd?.(root, sid, outcome)
+          } catch (err) {
+            warn(`onSessionEnd handler failed: ${String(err)}`)
+          }
+        }
+        schedule(root, needsChanged)
+      }
+    } catch (err) {
+      if (!stopped && !abort.signal.aborted) warn(`observer stopped with error: ${String(err)}`)
+    }
+  })()
+
+  return () => {
+    if (stopped) return
+    stopped = true
+    abort.abort()
+    if (pending.size > 0) flush()
+    void run.catch(() => {})
+  }
+}

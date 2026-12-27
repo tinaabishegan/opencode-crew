@@ -32,6 +32,8 @@ export type RootState = {
   /** Newest first, capped at 200. */
   feed: FeedEntry[]
   models: Record<RoleKey, RoleModel>
+  /** Session-scoped model overrides set via crew_model / the Models popover ("providerID/modelID" or null). */
+  modelOverrides?: Partial<Record<RoleKey, string | null>>
   segments: Map<string, AgentSegment[]>
   createdAt: number
 }
@@ -74,6 +76,7 @@ export function createRoot(init: { rootID: string; title: string; directory: str
     needs: [],
     feed: [],
     models,
+    modelOverrides: {},
     segments: new Map(),
     createdAt: init.now,
   }
