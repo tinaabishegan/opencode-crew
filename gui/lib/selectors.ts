@@ -1,4 +1,4 @@
-import type { AgentNode, AgentState, CrewSnapshot, CrewTask, FeedEntry, Need } from "./types.ts"
+import type { AgentNode, AgentState, CrewSnapshot, CrewTask, FeedEntry, Need, RoleModel } from "./types.ts"
 
 /**
  * Pure selectors feeding the Crew panel. No host or ambient types here so the
@@ -367,4 +367,63 @@ export function stateLabel(state: AgentState, waitingOn?: "coordinator" | "user"
       if (waitingOn === "user") return "needs you"
       return "blocked"
   }
+}
+
+// ---------------------------------------------------------------------------
+// Models popover
+// ---------------------------------------------------------------------------
+
+export const MODEL_ROLES: Array<"researcher" | "developer" | "reviewer" | "qa"> = ["researcher", "developer", "reviewer", "qa"]
+/** Select value meaning "no session override". */
+export const MODEL_INHERIT = "__inherit__"
+
+/** Short model label for the Models card: the model id part, or the coordinator fallback. */
+export function modelLabel(m: RoleModel | undefined | null): string {
+  if (!m || typeof m.model !== "string" || m.model.trim() === "") return "coordinator's model"
+  const slash = m.model.indexOf("/")
+  return slash >= 0 ? m.model.slice(slash + 1) : m.model
+}
+
+/** Where the effective model came from: "from session" / "from project" / "inherited". */
+export function modelSourceLabel(source: RoleModel["source"]): string {
+  switch (source) {
+    case "session":
+      return "from session"
+    case "project":
+    case "default":
+      return "from project"
+    case "coordinator":
+    default:
+      return "inherited"
+  }
+}
+
+/** Current ui.select value for a role: its session override id, or the inherit sentinel. */
+export function modelSelectValue(m: RoleModel | undefined | null): string {
+  return m && m.source === "session" && typeof m.model === "string" && m.model !== "" ? m.model : MODEL_INHERIT
+}
+
+/** Options for the role's ui.select: inherit first, then catalog ids (and a stale current override). */
+export function modelSelectOptions(
+  available: string[] | undefined,
+  current: RoleModel | undefined | null,
+): Array<{ value: string; label: string }> {
+  const opts: Array<{ value: string; label: string }> = [
+    { value: MODEL_INHERIT, label: "Inherit (project / coordinator model)" },
+  ]
+  const seen = new Set<string>()
+  for (const id of Array.isArray(available) ? available : []) {
+    if (typeof id !== "string" || id === "" || id === MODEL_INHERIT || seen.has(id)) continue
+    seen.add(id)
+    opts.push({ value: id, label: id })
+  }
+  if (current && current.source === "session" && typeof current.model === "string" && current.model !== "" && !seen.has(current.model)) {
+    opts.splice(1, 0, { value: current.model, label: current.model })
+  }
+  return opts
+}
+
+/** Payload for RPC `act` `set_model` from a select value ("inherit" clears the override). */
+export function setModelPayload(role: string, value: string): { role: string; model: string } {
+  return { role, model: value === MODEL_INHERIT ? "inherit" : value }
 }

@@ -1,6 +1,6 @@
 import { segmentsFor, applyEvent, applyTask, buildSnapshot, createRoot, type RootState } from "./state.ts"
 import type { CrewDeps, MessageRecord, PermissionRecord, SessionRecord } from "./deps.ts"
-import type { AgentSegment, CrewSnapshot, CrewTask, RoleKey } from "./types.ts"
+import type { AgentSegment, CrewSnapshot, CrewTask, RoleKey, RoleModel } from "./types.ts"
 
 /**
  * Root runtime: one RootState per coordinator session, hydrated from persisted
@@ -33,6 +33,12 @@ export interface Roots {
    * stalled-task detection here; until then it is a no-op.
    */
   reconcile: ((root: RootState) => Promise<void>) | null
+  /**
+   * Model resolution hook installed by the engine: recomputes the per-role
+   * effective models (using the project's crew.json and coordinator model)
+   * before each snapshot.
+   */
+  resolveModels: ((root: RootState) => Promise<Record<RoleKey, RoleModel>>) | null
 }
 
 export interface PersistedRootRecord {
@@ -121,6 +127,7 @@ export function createRoots(deps: CrewDeps): Roots {
 
   const roots: Roots = {
     reconcile: null,
+    resolveModels: null,
 
     get(sessionID) {
       return map.get(sessionID)
@@ -149,7 +156,21 @@ export function createRoots(deps: CrewDeps): Roots {
 
     async snapshot(sessionID: string): Promise<CrewSnapshot> {
       const root = await roots.hydrate(sessionID)
-      return buildSnapshot(root, deps.now())
+      if (roots.resolveModels) {
+        try {
+          root.models = await roots.resolveModels(root)
+        } catch (err) {
+          logWarn(deps, `snapshot: model resolution failed for ${root.rootID}: ${String(err)}`)
+        }
+      }
+      const snap = buildSnapshot(root, deps.now())
+      try {
+        const catalog = await deps.models()
+        snap.availableModels = catalog.map((m) => `${m.providerID}/${m.id}`).slice(0, 200)
+      } catch {
+        snap.availableModels = []
+      }
+      return snap
     },
 
     async timeline(sessionID: string): Promise<AgentSegment[]> {

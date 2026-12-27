@@ -1,14 +1,20 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
+  MODEL_INHERIT,
   buildTree,
   cycleNeedSession,
   filterAgents,
   formatElapsed,
+  modelLabel,
+  modelSelectOptions,
+  modelSelectValue,
+  modelSourceLabel,
   moveSelection,
   navRows,
   needsCount,
   pipelineColumns,
+  setModelPayload,
   summary,
   visibleRows,
 } from "../../gui/lib/selectors.ts"
@@ -309,4 +315,26 @@ test("pipelineColumns: stalled shows ⚠, failed shows ✕ on the stage it faile
   )
   assert.equal(noWorker.build[0].clickable, false)
   assert.equal("workerSessionID" in noWorker.build[0], false)
+})
+
+test("model helpers label effective models, sources, select options and the set_model payload", () => {
+  assert.equal(modelLabel({ model: "go/deepseek-v4.1-flash", source: "session" }), "deepseek-v4.1-flash")
+  assert.equal(modelLabel({ model: null, source: "coordinator" }), "coordinator's model")
+  assert.equal(modelSourceLabel("session"), "from session")
+  assert.equal(modelSourceLabel("project"), "from project")
+  assert.equal(modelSourceLabel("default"), "from project")
+  assert.equal(modelSourceLabel("coordinator"), "inherited")
+
+  const fromSession = { model: "go/a", source: "session" as const }
+  const inherited = { model: null, source: "coordinator" as const }
+  assert.equal(modelSelectValue(fromSession), "go/a")
+  assert.equal(modelSelectValue(inherited), MODEL_INHERIT)
+
+  const opts = modelSelectOptions(["go/a", "go/b", "go/a"], inherited)
+  assert.deepEqual(opts.map((o) => o.value), [MODEL_INHERIT, "go/a", "go/b"])
+  const stale = modelSelectOptions(["go/other"], { model: "go/gone", source: "session" })
+  assert.deepEqual(stale.map((o) => o.value), [MODEL_INHERIT, "go/gone", "go/other"])
+
+  assert.deepEqual(setModelPayload("qa", "go/a"), { role: "qa", model: "go/a" })
+  assert.deepEqual(setModelPayload("all", MODEL_INHERIT), { role: "all", model: "inherit" })
 })

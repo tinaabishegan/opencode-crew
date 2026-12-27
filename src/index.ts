@@ -4,12 +4,15 @@ import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { fromContext, type CrewDeps } from "./crew/deps.ts"
 import { loadCrewConfig } from "./crew/config.ts"
+import { createEngine, ROLE_KEYS, type CrewEngine } from "./crew/engine.ts"
 import { startObserver } from "./crew/observe.ts"
 import { shipPrompt } from "./crew/prompts.ts"
 import { registerRoles, registerShipCommand } from "./crew/roles.ts"
 import { createRoots, type Roots } from "./crew/roots.ts"
 import { SKILL_IDS, loadBundledSkills, registerSkills } from "./crew/skills.ts"
+import type { RoleKey } from "./crew/types.ts"
 import { registerRpc, type ActInput, type ActResult, type CrewRpcApi } from "./rpc.ts"
+import { crewToolDefs, registerTools } from "./tools.ts"
 
 /**
  * Crew server entry.
@@ -37,6 +40,7 @@ interface Hub {
   version: 1
   deps: CrewDeps
   roots: Roots
+  engine: CrewEngine
   api: CrewRpcApi
   stopObserver: (() => void) | null
   emitters: Set<Emitter>
@@ -65,10 +69,11 @@ function errorText(err: unknown): string {
 }
 
 /**
- * RPC `act` dispatcher. Later tasks add branches (allow_once, deny, set_model,
- * retry, abandon, answer_escalation, dismiss); Task 6 ships `interrupt`.
+ * RPC `act` dispatcher. Later tasks add branches (allow_once, deny, retry,
+ * abandon, answer_escalation, dismiss); Task 6 shipped `interrupt` and Task 13
+ * adds `set_model`.
  */
-async function act(hub: Hub, input: ActInput): Promise<ActResult> {
+export async function act(hub: Pick<Hub, "deps" | "roots" | "engine">, input: ActInput): Promise<ActResult> {
   try {
     switch (input.action) {
       case "interrupt": {
@@ -76,6 +81,19 @@ async function act(hub: Hub, input: ActInput): Promise<ActResult> {
         if (!target) return { ok: false, error: "interrupt needs a session id" }
         await hub.deps.sessions.interrupt(target)
         return { ok: true }
+      }
+      case "set_model": {
+        if (!input.sessionID) return { ok: false, error: "set_model needs a session id" }
+        const payload = input.payload ?? {}
+        const role = typeof payload.role === "string" ? payload.role.trim() : ""
+        const model = typeof payload.model === "string" ? payload.model.trim() : ""
+        if (!role) return { ok: false, error: 'set_model needs payload.role ("researcher" | "developer" | "reviewer" | "qa" | "all")' }
+        if (role !== "all" && !ROLE_KEYS.includes(role as RoleKey)) {
+          return { ok: false, error: `unknown role "${role}": use researcher, developer, reviewer, qa or all` }
+        }
+        if (!model) return { ok: false, error: 'set_model needs payload.model ("providerID/modelID" or "inherit")' }
+        const root = await hub.roots.hydrate(input.sessionID)
+        return hub.engine.setModel(root, { role: role as RoleKey | "all", model })
       }
       default:
         return { ok: false, error: `action not available yet: ${input.action}` }
@@ -87,11 +105,13 @@ async function act(hub: Hub, input: ActInput): Promise<ActResult> {
 
 function createHub(deps: CrewDeps): Hub {
   const roots = createRoots(deps)
+  const engine = createEngine(deps, roots)
   const emitters = new Set<Emitter>()
   const hub: Hub = {
     version: 1,
     deps,
     roots,
+    engine,
     emitters,
     refs: 0,
     stopObserver: null,
@@ -172,6 +192,11 @@ export default Plugin.define({
       })
     } catch (err) {
       deps.log.warn(`ship command registration failed: ${errorText(err)}`)
+    }
+    try {
+      await registerTools(ctx, crewToolDefs(myHub.engine))
+    } catch (err) {
+      deps.log.warn(`tool registration failed: ${errorText(err)}`)
     }
 
     const emitter: Emitter = {

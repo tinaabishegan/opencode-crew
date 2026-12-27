@@ -181,6 +181,8 @@ export interface CrewSnapshot {
   /** Newest first, max 200. */
   feed: FeedEntry[]
   models: Record<RoleKey, RoleModel>
+  /** Model catalog ids ("providerID/modelID"), newest snapshot only, capped at 200. */
+  availableModels?: string[]
   totals: { working: number; waiting: number; blocked: number; done: number; failed: number }
 }
 

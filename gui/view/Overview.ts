@@ -2,13 +2,19 @@ import ui from "@opencode/ui"
 import type { ActInput, AgentNode, AgentSegment, CrewSnapshot, CrewTask, Need } from "../lib/types.ts"
 import type { FeedKindFilter, UiAction, UiState, UiTab } from "../lib/store.ts"
 import {
+  MODEL_ROLES,
   cycleNeedSession,
   drawerModel,
   formatElapsed,
+  modelLabel,
+  modelSelectOptions,
+  modelSelectValue,
+  modelSourceLabel,
   moveSelection,
   navRows,
   needsCount,
   pipelineColumns,
+  setModelPayload,
   summary,
   type AgentFilter,
   type DrawerModel,
@@ -167,7 +173,7 @@ function markerColor(marker: PipelineChip["marker"]): Color {
 
 function renderHeader(view: View, p: OverviewProps): UiNode | null {
   const snap = p.snap
-  const version = `${snap?.rootID ?? ""}:${snap?.title ?? ""}:${snap?.version ?? ""}:${snap ? 1 : 0}:${p.ui.tab}`
+  const version = `${snap?.rootID ?? ""}:${snap?.title ?? ""}:${snap?.version ?? ""}:${snap ? 1 : 0}:${p.ui.tab}:${p.ui.modelsOpen ? 1 : 0}`
   return view.Memo("crew-header", version, () => {
     const title = snap?.title || "Crew"
     return ui.col(
@@ -206,7 +212,20 @@ function renderHeader(view: View, p: OverviewProps): UiNode | null {
           }),
           ui.spacer({ grow: 1 }),
           ...(snap
-            ? [ui.text(`v${snap.version}`, { size: 10, color: "text-weaker", mono: true })]
+            ? [
+                ui.iconButton({
+                  key: "crew-models-toggle",
+                  icon: "outline-dots",
+                  variant: p.ui.modelsOpen ? "outline" : "ghost",
+                  size: "small",
+                  label: "Models",
+                  help: "Effective model per Crew role — show or hide the Models card",
+                  pressed: p.ui.modelsOpen,
+                  expanded: p.ui.modelsOpen,
+                  onPress: view.Handler(() => p.onAction({ type: "modelsOpen", open: !p.ui.modelsOpen })),
+                }),
+                ui.text(`v${snap.version}`, { size: 10, color: "text-weaker", mono: true }),
+              ]
             : []),
         ]),
       ],
@@ -401,6 +420,62 @@ function renderPlaceholder(view: View, p: OverviewProps): UiNode {
 const MIN_TREE_HEIGHT = 140
 const MIN_DRAWER_HEIGHT = 120
 
+function modelsVersion(snap: CrewSnapshot, open: boolean): string {
+  const models = MODEL_ROLES.map((r) => `${r}:${snap.models?.[r]?.model ?? ""}:${snap.models?.[r]?.source ?? ""}`).join("|")
+  return `${open ? 1 : 0}:${snap.rootID}:${models}:${(snap.availableModels ?? []).join(",")}`
+}
+
+function renderModels(view: View, p: OverviewProps, snap: CrewSnapshot): UiNode {
+  const rows = MODEL_ROLES.map((role) => {
+    const m = snap.models?.[role] ?? { model: null, source: "coordinator" as const }
+    return ui.col({ key: `model-row-${role}`, gap: 3 }, [
+      ui.row({ key: `model-row-${role}-head`, align: "center", gap: 6 }, [
+        ui.text(role, { size: 11, weight: "semibold", color: "text-strong" }),
+        ui.text(modelLabel(m), { size: 11, color: "text-base", grow: 1, truncate: true, mono: true, help: m.model ?? "inherits the coordinator's model" }),
+        ui.text(modelSourceLabel(m.source), {
+          size: 10,
+          color: m.source === "session" ? "accent" : "text-weaker",
+        }),
+      ]),
+      ui.select({
+        key: `model-select-${role}`,
+        w: "full",
+        value: modelSelectValue(m),
+        options: modelSelectOptions(snap.availableModels, m),
+        label: `Model for ${role}`,
+        onChange: view.Handler((ev: UiEvent) => {
+          const value = typeof ev.value === "string" ? ev.value : ""
+          if (!value) return
+          p.onAct({ sessionID: snap.rootID, action: "set_model", payload: setModelPayload(role, value) })
+        }),
+      }),
+    ])
+  })
+  return ui.col(
+    {
+      key: "crew-models-card",
+      pad: 8,
+      gap: 6,
+      fill: "surface-1",
+      border: "border-weak",
+      borderWidth: 1,
+      radius: 8,
+    },
+    [
+      ui.row({ key: "crew-models-head", align: "center", gap: 6 }, [
+        ui.text("MODELS", { size: 10, weight: "semibold", color: "text-weak", tracking: 0.6 }),
+        ui.text("Session overrides apply from the next dispatch", {
+          size: 10,
+          color: "text-weaker",
+          grow: 1,
+          truncate: true,
+        }),
+      ]),
+      ...rows,
+    ],
+  )
+}
+
 export function renderOverview(view: View, p: OverviewProps): UiNode {
   const snap = p.snap
   const st = p.ui
@@ -560,6 +635,13 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
     // The tree pane keeps its own memo key so selecting agents only swaps the
     // drawer below; the tree itself stays mounted above the drawer.
     const treePane = ui.col({ key: "crew-tree-pane", w: "full", grow: 1, scrollY: true, pad: 10, pt: 6, gap: 10 }, [
+      ...(st.modelsOpen
+        ? [
+            view.Memo("crew-models-section", modelsVersion(snap, st.modelsOpen), () =>
+              renderModels(view, p, snap),
+            ),
+          ]
+        : []),
       view.Memo("crew-tree-section", treeVersion(snap, st, p.now), () =>
         renderAgentTree(view, {
           snap,

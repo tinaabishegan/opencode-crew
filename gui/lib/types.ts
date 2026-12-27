@@ -172,6 +172,8 @@ export interface CrewSnapshot {
   needs: Need[]
   feed: FeedEntry[]
   models: Record<ModelRoleKey, RoleModel>
+  /** Model catalog ids ("providerID/modelID") for the Models select, capped at 200. */
+  availableModels?: string[]
   totals: { working: number; waiting: number; blocked: number; done: number; failed: number }
 }
 
