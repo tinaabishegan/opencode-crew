@@ -76,6 +76,39 @@ export function reviewFixPrompt(task: CrewTask, notes: string): string {
   return `Crew: review round ${round} for ${task.id} requested changes. Address these notes, commit your work on your branch, then finish:\n${body}`
 }
 
+/** Wake line for a QA pass: the task is done. */
+export function qaPassed(task: CrewTask): string {
+  const commit = task.merge?.commit ? task.merge.commit.slice(0, 7) : ""
+  const notes = typeof task.qa?.notes === "string" && task.qa.notes.trim().length > 0 ? oneLine(task.qa.notes, 200) : ""
+  const evidence = task.qa?.checks?.length ?? 0
+  return `Crew: QA passed for ${task.id} — the task is done${commit ? ` (commit ${commit})` : ""}.${notes ? ` QA notes: ${notes}.` : ""}${evidence > 0 ? ` Evidence: ${evidence} check(s) in checks.` : ""}`
+}
+
+/** Wake line for a QA failure (agent fail or forced fail); includes the notes and the retry/abandon options. */
+export function qaFailed(task: CrewTask, notes?: string): string {
+  const reason = task.failure ?? "QA did not pass"
+  const raw = typeof notes === "string" && notes.trim().length > 0 ? notes.trim() : typeof task.qa?.notes === "string" ? task.qa.notes.trim() : ""
+  const clean = raw.length > 0 ? oneLine(raw, 300) : ""
+  const detail = clean && !String(reason).includes(clean) ? ` QA notes: ${clean}.` : ""
+  return `Crew: QA failed for ${task.id} — ${oneLine(String(reason), 400)}.${detail} Call crew_retry with guidance to start a new attempt, or crew_abandon ${task.id} to stop.`
+}
+
+/** Wake line for a failing plugin-run QA command; carries the failing command and its output tail. */
+export function qaCommandsFailed(task: CrewTask): string {
+  const failed = task.qa?.commands.filter((c) => c.exitCode !== 0) ?? []
+  const first = failed[0]
+  const header = first
+    ? `QA command \`${first.command}\` failed (exit ${first.exitCode ?? "unknown"}) for ${task.id}`
+    : `QA commands failed for ${task.id}`
+  const tail = first?.outputTail ? `\nOutput tail:\n${first.outputTail}` : ""
+  return `Crew: ${header}.${tail}\nCall crew_retry with guidance to start a new attempt, or crew_abandon ${task.id} to stop.`
+}
+
+/** Wake line for a QA agent that ended without calling crew_verdict (treated as failure). */
+export function qaNoVerdict(task: CrewTask): string {
+  return `Crew: the QA agent for ${task.id} finished without a verdict, so the task failed. Call crew_retry with guidance to try again, or crew_abandon ${task.id} to stop.`
+}
+
 export interface WakeQueue {
   /** Append a line for the root; the first line in a window schedules the flush. */
   queue(rootID: string, text: string): void

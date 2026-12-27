@@ -1,3 +1,4 @@
+import { oneLine } from "./describe.ts"
 import type { CrewDeps, PermissionRule } from "./deps.ts"
 import type { CrewTask } from "./types.ts"
 
@@ -17,6 +18,16 @@ export function developerSessionPermissions(): PermissionRule[] {
     { action: "edit", resource: "/*", effect: "deny" },
     { action: "edit", resource: "*:*", effect: "deny" },
   ]
+}
+
+/**
+ * Session-scoped browser access for a QA session when roles.qa.browser is on
+ * (spike ruling R4: the platform appends a trailing browser deny for subagent
+ * agents, so the agent-level allow is not enough).
+ */
+export function qaSessionPermissions(browser: boolean): PermissionRule[] | undefined {
+  if (!browser) return undefined
+  return [{ action: "browser", resource: "*", effect: "allow" }]
 }
 
 /**
@@ -112,4 +123,101 @@ export async function isClean(deps: CrewDeps, directory: string): Promise<boolea
   } catch {
     return false
   }
+}
+
+export type MergeStrategy = "merge" | "squash"
+
+export interface MergeTargetInput {
+  mainDir: string
+  branch: string
+  target: string
+  strategy: MergeStrategy
+}
+
+export type MergeTargetResult =
+  | { ok: true; commit: string }
+  | { ok: false; conflict: boolean; files: string[]; reason: string }
+
+function gitDetail(res: { code: number | null; stdout: string; stderr: string }): string {
+  return oneLine((res.stderr || res.stdout || "").trim() || `git exited ${res.code ?? "unknown"}`, 300)
+}
+
+async function conflictedFiles(deps: CrewDeps, mainDir: string): Promise<string[]> {
+  try {
+    const res = await deps.git(["diff", "--name-only", "--diff-filter=U"], mainDir)
+    if (res.code !== 0) return []
+    return res.stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Merge a task branch into the merge target in the main checkout (spec §8.3).
+ * Refuses without touching history when the main checkout is not on the target
+ * branch or has uncommitted changes. On conflict it parses the conflicted
+ * files, aborts the merge and reports them; on success returns the new commit.
+ */
+export async function mergeToTarget(deps: CrewDeps, input: MergeTargetInput): Promise<MergeTargetResult> {
+  const current = await currentBranch(deps, input.mainDir)
+  if (current !== input.target) {
+    return {
+      ok: false,
+      conflict: false,
+      files: [],
+      reason: `the main checkout at ${input.mainDir} is on ${current === null ? "no branch (detached HEAD or not a git checkout)" : `branch "${current}"`}, not the merge target "${input.target}"`,
+    }
+  }
+  if (!(await isClean(deps, input.mainDir))) {
+    return {
+      ok: false,
+      conflict: false,
+      files: [],
+      reason: `the main checkout at ${input.mainDir} has uncommitted changes; commit or stash them before merging ${input.branch}`,
+    }
+  }
+
+  if (input.strategy === "squash") {
+    const squashed = await deps.git(["merge", "--squash", input.branch], input.mainDir)
+    if (squashed.code !== 0) {
+      const files = await conflictedFiles(deps, input.mainDir)
+      if (files.length > 0) {
+        try {
+          await deps.git(["merge", "--abort"], input.mainDir)
+        } catch (err) {
+          deps.log.warn(`merge --abort failed after squash conflict: ${err instanceof Error ? err.message : String(err)}`)
+        }
+        return { ok: false, conflict: true, files, reason: `merge conflict merging ${input.branch} into ${input.target}: ${files.join(", ")}` }
+      }
+      return { ok: false, conflict: false, files: [], reason: `git merge --squash ${input.branch} failed: ${gitDetail(squashed)}` }
+    }
+    const committed = await deps.git(["commit", "-m", `crew: squash ${input.branch}`], input.mainDir)
+    if (committed.code !== 0) {
+      return { ok: false, conflict: false, files: [], reason: `git commit failed after squash merge of ${input.branch}: ${gitDetail(committed)}` }
+    }
+  } else {
+    const merged = await deps.git(["merge", "--no-ff", input.branch, "-m", `crew: merge ${input.branch}`], input.mainDir)
+    if (merged.code !== 0) {
+      const files = await conflictedFiles(deps, input.mainDir)
+      if (files.length > 0) {
+        try {
+          await deps.git(["merge", "--abort"], input.mainDir)
+        } catch (err) {
+          deps.log.warn(`merge --abort failed after conflict: ${err instanceof Error ? err.message : String(err)}`)
+        }
+        return { ok: false, conflict: true, files, reason: `merge conflict merging ${input.branch} into ${input.target}: ${files.join(", ")}` }
+      }
+      return { ok: false, conflict: false, files: [], reason: `git merge ${input.branch} failed: ${gitDetail(merged)}` }
+    }
+  }
+
+  const head = await deps.git(["rev-parse", "HEAD"], input.mainDir)
+  const commit = head.stdout.trim()
+  if (head.code !== 0 || commit.length === 0) {
+    return { ok: false, conflict: false, files: [], reason: `merged ${input.branch} but could not read the resulting commit: ${gitDetail(head)}` }
+  }
+  return { ok: true, commit }
 }

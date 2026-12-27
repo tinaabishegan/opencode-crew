@@ -4,6 +4,10 @@ import { oneLine } from "./describe.ts"
 import { CANCELLED_ANSWER, DISMISSED_ANSWER, createEscalations, type Escalations } from "./escalate.ts"
 import {
   createWakeQueue,
+  qaCommandsFailed,
+  qaFailed,
+  qaNoVerdict,
+  qaPassed,
   researcherFinishedWake,
   reviewFailed,
   reviewFixPrompt,
@@ -15,8 +19,31 @@ import {
 import { formatModel, resolveModel, validateModel } from "./models.ts"
 import { buildBrief } from "./prompts.ts"
 import { addAsk, appendFeed, applyEvent, applyTask, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
-import { activeDeveloperTasks, beginReview, failTask, findTask, isTerminal, newTask, nextTaskID, normalizeClaim, overlappingTask, recordVerdict } from "./tasks.ts"
-import { createTaskWorktree, currentBranch, developerSessionPermissions, removeTaskWorktree, slugify, type TaskWorktree } from "./worktrees.ts"
+import {
+  activeDeveloperTasks,
+  beginReview,
+  canMerge,
+  failTask,
+  findTask,
+  isTerminal,
+  markMerged,
+  newTask,
+  nextTaskID,
+  normalizeClaim,
+  overlappingTask,
+  recordVerdict,
+} from "./tasks.ts"
+import {
+  createTaskWorktree,
+  currentBranch,
+  developerSessionPermissions,
+  isClean,
+  mergeToTarget,
+  qaSessionPermissions,
+  removeTaskWorktree,
+  slugify,
+  type TaskWorktree,
+} from "./worktrees.ts"
 import type { CrewDeps } from "./deps.ts"
 import type { Roots } from "./roots.ts"
 import type { ActResult } from "../rpc.ts"
@@ -136,6 +163,19 @@ export interface ReviewResult {
 
 export type SessionOutcome = "succeeded" | "failed" | "interrupted"
 
+export interface MergeData {
+  merged: boolean
+  commit?: string
+  taskID?: string
+  qa?: "agent" | "failed"
+}
+
+export interface MergeResult {
+  ok: boolean
+  content: string
+  data?: MergeData
+}
+
 export interface CrewEngine {
   /** Set an agent's agent-written presence headline (`crew_update`). */
   presence(root: RootState, sessionID: string, note: string, now: number): Promise<boolean>
@@ -173,6 +213,8 @@ export interface CrewEngine {
   reviewHandler(sessionID: string, input: unknown): Promise<ReviewResult>
   /** `crew_verdict` tool: reviewer (and QA) verdict, accepted only from the task's role session. */
   verdictHandler(sessionID: string, input: unknown): Promise<ToolOutcome>
+  /** `crew_merge` tool: gate on review_passed, merge into the target, remove the worktree and start QA. */
+  mergeHandler(sessionID: string, input: unknown): Promise<MergeResult>
   /** A session run ended: worker finish wake, auto re-review, no-verdict failure, stalls. */
   onSessionEnd(root: RootState, sessionID: string, outcome: SessionOutcome): Promise<void>
   /** Send one synthetic wake-up message to the coordinator (retries once, logs failures). */
@@ -731,15 +773,92 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
       return { ok: false, content: `unknown task "${taskID}"${known}.` }
     }
-    if (sessionID !== task.reviewerSessionID) {
+    const isReviewer = sessionID === task.reviewerSessionID
+    const isQa = sessionID === task.qaSessionID
+    if (!isReviewer && !isQa) {
       return {
         ok: false,
-        content: `crew_verdict refused: session ${sessionID} is not the current reviewer for ${taskID}; only the task's reviewer session can record its verdict.`,
+        content: `crew_verdict refused: session ${sessionID} is not the current reviewer or QA session for ${taskID}; only the task's assigned reviewer or QA agent can record its verdict.`,
       }
     }
+    let checks: string[] | undefined
+    if (input.checks !== undefined) {
+      if (!Array.isArray(input.checks) || input.checks.some((c) => typeof c !== "string")) {
+        return { ok: false, content: "checks must be an array of strings (evidence paths and checks performed)." }
+      }
+      checks = input.checks
+        .map((c) => (c as string).trim())
+        .filter((c) => c.length > 0)
+        .slice(0, 50)
+        .map((c) => c.slice(0, 300))
+    }
+
+    if (isQa) {
+      if (task.stage !== "qa_running" || !task.qa) {
+        return { ok: false, content: `${taskID} is not in QA (stage ${task.stage}); no verdict recorded.` }
+      }
+      if (task.qa.status !== "running" || task.qa.agentVerdict) {
+        return {
+          ok: false,
+          content: `a QA verdict is already recorded for ${taskID} (${task.qa.agentVerdict ?? task.qa.status}); only the first verdict counts.`,
+        }
+      }
+      const now = deps.now()
+      const qaName = root.agents.get(sessionID)?.name ?? `@qa-${taskID.toLowerCase()}`
+      const failing = task.qa.commands.filter((c) => c.exitCode !== 0)
+      if (verdict === "pass" && failing.length > 0) {
+        const failedList = failing.map((c) => `${c.command} (exit ${c.exitCode ?? "unknown"})`).join(", ")
+        task.qa.agentVerdict = "pass"
+        if (checks !== undefined) task.qa.checks = checks
+        task.qa.notes = notes
+        task.qa.status = "failed"
+        failTask(task, `QA commands failed (${failedList}); the QA agent's pass does not override them`, now)
+        applyTask(root, task)
+        appendFeed(root, { at: now, sessionID, agentName: qaName, role: "qa", kind: "gate", text: `QA failed for ${taskID}: plugin commands failed` })
+        await roots.persist(root)
+        await roots.publish(root, false)
+        wakes.queue(root.rootID, qaFailed(task, notes))
+        return {
+          ok: true,
+          content: `QA did not pass for ${taskID}: the plugin commands failed (${failedList}), so the agent's pass is overridden. The task failed and the coordinator has been woken.`,
+        }
+      }
+      task.qa.agentVerdict = verdict
+      if (checks !== undefined) task.qa.checks = checks
+      task.qa.notes = notes
+      if (verdict === "pass") {
+        task.qa.status = "passed"
+        task.stage = "done"
+        task.health = "ok"
+        task.failure = undefined
+        task.stalledReason = undefined
+        task.time.updatedAt = now
+        applyTask(root, task)
+        appendFeed(root, { at: now, sessionID, agentName: qaName, role: "qa", kind: "gate", text: `QA passed for ${taskID}` })
+        await roots.persist(root)
+        await roots.publish(root, false)
+        wakes.queue(root.rootID, qaPassed(task))
+        return {
+          ok: true,
+          content: `QA passed for ${taskID}: the task is done.${notes ? ` Notes: ${oneLine(notes, 200)}.` : ""}`,
+        }
+      }
+      task.qa.status = "failed"
+      failTask(task, `QA failed: ${oneLine(notes || "the QA agent reported fail", 500)}`, now)
+      applyTask(root, task)
+      appendFeed(root, { at: now, sessionID, agentName: qaName, role: "qa", kind: "gate", text: `QA failed for ${taskID}: ${oneLine(notes || "QA agent reported fail", 120)}` })
+      await roots.persist(root)
+      await roots.publish(root, false)
+      wakes.queue(root.rootID, qaFailed(task, notes))
+      return {
+        ok: true,
+        content: `QA failed for ${taskID}: ${notes || "the QA agent reported fail"}. The task failed and the coordinator has been woken with your notes.`,
+      }
+    }
+
     if (task.stage !== "reviewing" || !task.review || task.review.verdict !== "pending") {
       if (task.review && task.review.verdict !== "pending") {
-        return { ok: false, content: `a verdict is already recorded for ${taskID} (${task.review.verdict}); only the first verdict counts.` }
+        return { ok: false, content: `a reviewer verdict is already recorded for ${taskID} (${task.review.verdict}); only the first verdict counts.` }
       }
       return { ok: false, content: `${taskID} is not under review (stage ${task.stage}); no verdict recorded.` }
     }
@@ -801,6 +920,253 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     await roots.publish(root, false)
     wakes.queue(root.rootID, reviewFailed(task, notes))
     return { ok: true, content: `Review failed for ${taskID}: ${task.failure}. The coordinator has been woken with the notes.` }
+  }
+
+  function tailOutput(output: string): string {
+    const lines = String(output ?? "").replace(/\r\n/g, "\n").split("\n")
+    while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop()
+    const tail = lines.slice(-40).join("\n")
+    return tail.length > 4000 ? tail.slice(-4000) : tail
+  }
+
+  interface QaStartResult {
+    status: "agent" | "failed"
+    content: string
+  }
+
+  /**
+   * Run the configured QA commands in the merged checkout, then start the QA
+   * agent (spec §8.3). A failing command fails the task fast without starting
+   * the agent; with no commands the QA stage is agent-only.
+   */
+  async function startQa(root: RootState, task: CrewTask, config: CrewConfig, target: string): Promise<QaStartResult> {
+    const results: { command: string; exitCode: number | null; outputTail: string }[] = []
+    let failed: { command: string; exitCode: number | null; outputTail: string } | undefined
+    for (const command of config.roles.qa.commands) {
+      let res: { code: number | null; output: string }
+      try {
+        res = await deps.shell(command, root.directory)
+      } catch (err) {
+        res = { code: null, output: errText(err) }
+      }
+      const result = { command, exitCode: res.code, outputTail: tailOutput(res.output) }
+      results.push(result)
+      if (res.code !== 0) {
+        failed = result
+        break
+      }
+    }
+    const qa: NonNullable<CrewTask["qa"]> = task.qa ?? { status: "running", commands: [], notes: "" }
+    qa.commands = results
+    qa.agentOnly = results.length === 0
+    task.qa = qa
+
+    if (failed) {
+      const header = `QA command failed: ${failed.command} (exit ${failed.exitCode ?? "unknown"})`
+      const detail = failed.outputTail ? `${header}\n${failed.outputTail}` : header
+      qa.status = "failed"
+      qa.notes = detail
+      failTask(task, detail, deps.now())
+      applyTask(root, task)
+      appendFeed(root, {
+        at: deps.now(),
+        agentName: `@qa-${task.id.toLowerCase()}`,
+        role: "qa",
+        kind: "gate",
+        text: `QA failed for ${task.id}: \`${failed.command}\` exited ${failed.exitCode ?? "unknown"}`,
+      })
+      await roots.persist(root)
+      await roots.publish(root, false)
+      wakes.queue(root.rootID, qaCommandsFailed(task))
+      return {
+        status: "failed",
+        content: `${header}.${failed.outputTail ? `\nOutput tail:\n${failed.outputTail}\n` : ""}The task failed and the coordinator has been woken with the output tail. QA agent not started.`,
+      }
+    }
+
+    const coordinator = await coordinatorModelOf(root)
+    const resolved = effectiveModels(root, config, coordinator).qa
+    let model: ModelRef | null = null
+    if (resolved.model) {
+      const catalog = await deps.models()
+      const check = validateModel(resolved.model, catalog)
+      if (!check.ok) {
+        const reason = `cannot start QA for ${task.id}: the qa model "${resolved.model}" is unavailable. ${check.error}`
+        qa.status = "failed"
+        qa.notes = reason
+        failTask(task, reason, deps.now())
+        applyTask(root, task)
+        appendFeed(root, { at: deps.now(), agentName: `@qa-${task.id.toLowerCase()}`, role: "qa", kind: "gate", text: `QA failed for ${task.id}: qa model unavailable` })
+        await roots.persist(root)
+        await roots.publish(root, false)
+        wakes.queue(root.rootID, qaFailed(task))
+        return { status: "failed", content: `${reason} The task failed and the coordinator has been woken.` }
+      }
+      model = check.model
+    } else {
+      model = coordinator
+    }
+    const modelLabel = model ? formatModel(model) : "coordinator's model"
+    const commit = task.merge?.commit ?? "HEAD"
+    const label = `qa-${task.id.toLowerCase()}`
+    const name = `@${label}`
+    const permissions = qaSessionPermissions(config.roles.qa.browser)
+    let session
+    try {
+      session = await deps.sessions.create({
+        title: `@qa ${task.id}`,
+        agent: config.roles.qa.agent,
+        ...(model ? { model: { ...model } } : {}),
+        location: { directory: root.directory },
+        metadata: { crew: { rootID: root.rootID, taskID: task.id, role: "qa", parentID: root.rootID, label } },
+        ...(permissions ? { permissions } : {}),
+      })
+    } catch (err) {
+      const reason = `could not create the QA session for ${task.id}: ${errText(err)}`
+      qa.status = "failed"
+      qa.notes = reason
+      failTask(task, reason, deps.now())
+      applyTask(root, task)
+      await roots.persist(root)
+      await roots.publish(root, false)
+      wakes.queue(root.rootID, qaFailed(task))
+      return { status: "failed", content: `${reason} The task failed and the coordinator has been woken.` }
+    }
+
+    const now = deps.now()
+    task.qaSessionID = session.id
+    const stat = await deps.git(["show", "--stat", "--oneline", commit], root.directory)
+    const diffSummary = stat.code === 0 && stat.stdout.trim().length > 0 ? stat.stdout.trim() : `Merged commit ${commit} into ${target} (no diff stat available).`
+    const commandLines =
+      results.length === 0
+        ? "No plugin-run commands are configured (roles.qa.commands is empty): this QA stage is agent-only, so your verdict alone decides."
+        : results
+            .map(
+              (r) =>
+                `- \`${r.command}\` — exit ${r.exitCode ?? "unknown"}\n  output tail:\n${r.outputTail
+                  .split("\n")
+                  .map((line) => `    ${line}`)
+                  .join("\n")}`,
+            )
+            .join("\n")
+    const browserRule = config.roles.qa.browser
+      ? "Browser checks: allowed for this session. For web projects use a real browser (Playwright via shell or the configured browser tools) to exercise the changed flow, assert visible outcomes, capture screenshots/console errors/failed requests, and list the evidence paths in checks."
+      : "Browser checks: disabled for this project (roles.qa.browser is false). Verify with reads, builds and tests only and do not open a browser."
+    const extra = [
+      "You are @crew-qa-e2e: load and follow `@crew-qa-e2e` before starting.",
+      `QA runs in the merged checkout at ${root.directory} (branch \`${target}\`, commit \`${commit}\`). You are read-only: never edit files, never weaken a test to pass, and never test production.`,
+      `Diff summary:\n${diffSummary}`,
+      `Plugin-run QA command results (roles.qa.commands):\n${commandLines}`,
+      browserRule,
+      "Verify the merged behaviour end to end — do more than read: exercise the changed flow, check visible outcomes and capture evidence. Put evidence paths and checks in `checks`.",
+      `Finish by calling \`crew_verdict\` with {"taskID":"${task.id}","verdict":"pass"|"fail","notes":"findings","checks":["evidence path", "..."]}. Ending without a verdict counts as a failure.`,
+    ].join("\n\n")
+    const briefText = buildBrief(task, null, extra)
+
+    applyEvent(
+      root,
+      {
+        id: `qa:${session.id}`,
+        type: "session.created",
+        at: now,
+        data: {
+          sessionID: session.id,
+          ...(session.parentID ? { parentID: session.parentID } : {}),
+          title: session.title,
+          agent: session.agent,
+          ...(session.model ? { model: session.model } : {}),
+          metadata: session.metadata,
+        },
+      },
+      now,
+    )
+    applyTask(root, task)
+    appendFeed(root, { at: now, sessionID: session.id, agentName: name, role: "qa", kind: "status", text: `QA started for ${task.id}: ${name}` })
+    try {
+      await deps.sessions.prompt(session.id, briefText)
+    } catch (err) {
+      const reason = `could not start the QA agent for ${task.id}: ${errText(err)}`
+      qa.status = "failed"
+      qa.notes = reason
+      failTask(task, reason, now)
+      applyTask(root, task)
+      await roots.persist(root)
+      await roots.publish(root, false)
+      wakes.queue(root.rootID, qaFailed(task))
+      return { status: "failed", content: `${reason} The task failed and the coordinator has been woken.` }
+    }
+    await roots.persist(root)
+    await roots.publish(root, false)
+    return {
+      status: "agent",
+      content: `QA started for ${task.id}: ${name} (session ${session.id}, model ${modelLabel}) is verifying the merged checkout${
+        results.length === 0 ? " (agent-only: no plugin commands configured)" : ` after ${results.length} plugin command(s) passed`
+      }. Wait for its crew_verdict.`,
+    }
+  }
+
+  const mergeHandler: CrewEngine["mergeHandler"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return { ok: false, content: "crew_merge is the coordinator's tool: only the coordinator session can merge a task." }
+    }
+    const taskID = str(input.taskID)
+    if (!taskID) return { ok: false, content: "crew_merge needs a taskID (e.g. T-1)." }
+    const task = findTask(root.tasks, taskID)
+    if (!task) {
+      const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
+      return { ok: false, content: `unknown task "${taskID}"${known}.` }
+    }
+    const gate = canMerge(task)
+    if (!gate.ok) return { ok: false, content: `cannot merge ${task.id}: ${gate.reason}.` }
+    const wt = task.worktree
+    if (!wt) return { ok: false, content: `cannot merge ${task.id}: it has no worktree.` }
+    if (!(await isClean(deps, wt.directory))) {
+      return { ok: false, content: `cannot merge ${task.id}: the task worktree at ${wt.directory} has uncommitted changes; commit or discard them before merging.` }
+    }
+
+    const config = await loadConfig(root)
+    const target = (typeof config.merge.target === "string" ? config.merge.target.trim() : "") || wt.target
+    const merged = await mergeToTarget(deps, { mainDir: root.directory, branch: wt.branch, target, strategy: config.merge.strategy })
+    if (!merged.ok) {
+      if (merged.conflict) {
+        const now = deps.now()
+        failTask(task, merged.reason, now)
+        applyTask(root, task)
+        appendFeed(root, { at: now, agentName: "coordinator", role: "coordinator", kind: "gate", text: `Merge conflict for ${task.id}: ${merged.files.join(", ")}` })
+        await roots.persist(root)
+        await roots.publish(root, false)
+        wakes.queue(
+          root.rootID,
+          `Crew: merging ${wt.branch} into ${target} conflicted for ${task.id} in ${merged.files.join(", ")}. The merge was aborted and the task failed. Call crew_retry with guidance to start a new attempt, or crew_abandon ${task.id} to stop.`,
+        )
+        return {
+          ok: false,
+          content: `cannot merge ${task.id}: ${merged.reason}. The merge was aborted, the task failed and the coordinator has been woken.`,
+          data: { merged: false, taskID: task.id },
+        }
+      }
+      return { ok: false, content: `cannot merge ${task.id}: ${merged.reason}. Nothing was changed.` }
+    }
+
+    const now = deps.now()
+    const commit = merged.commit
+    const rootRec = await deps.sessions.get(root.rootID)
+    const projectID = rootRec?.projectID ?? deps.projectID ?? ""
+    await removeTaskWorktree(deps, { name: wt.name, branch: wt.branch, directory: wt.directory, target: wt.target }, projectID)
+    markMerged(task, commit, now)
+    applyTask(root, task)
+    appendFeed(root, { at: now, agentName: "coordinator", role: "coordinator", kind: "gate", text: `Merged ${task.id} into ${target} (${commit.slice(0, 7)})` })
+    await roots.persist(root)
+    await roots.publish(root, false)
+
+    const qa = await startQa(root, task, config, target)
+    return {
+      ok: true,
+      content: `Merged ${task.id} into ${target}: commit ${commit}. Removed the task worktree (branch ${wt.branch} kept). ${qa.content}`,
+      data: { merged: true, commit, taskID: task.id, qa: qa.status },
+    }
   }
 
   const onSessionEnd: CrewEngine["onSessionEnd"] = async (root, sessionID, outcome) => {
@@ -868,6 +1234,25 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       await roots.persist(root)
       await roots.publish(root, false)
       wakes.queue(root.rootID, reviewNoVerdict(task))
+      return
+    }
+
+    if (isQa) {
+      if (task.stage !== "qa_running" || !task.qa || task.qa.status !== "running" || task.qa.agentVerdict) return
+      task.qa.status = "failed"
+      failTask(task, "QA agent finished without a verdict", now)
+      applyTask(root, task)
+      appendFeed(root, {
+        at: now,
+        sessionID,
+        agentName: root.agents.get(sessionID)?.name ?? `@qa-${task.id.toLowerCase()}`,
+        role: "qa",
+        kind: "gate",
+        text: `${task.id} failed: QA agent finished without a verdict`,
+      })
+      await roots.persist(root)
+      await roots.publish(root, false)
+      wakes.queue(root.rootID, qaNoVerdict(task))
     }
   }
 
@@ -1078,6 +1463,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     dispatch,
     reviewHandler,
     verdictHandler,
+    mergeHandler,
     onSessionEnd,
     wake,
     flushWakes: (rootID) => wakes.flush(rootID),

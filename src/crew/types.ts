@@ -89,6 +89,8 @@ export interface CrewTask {
     agentVerdict?: "pass" | "fail"
     /** Evidence paths / checks reported by the QA agent. */
     checks?: string[]
+    /** True when roles.qa.commands is empty, so the QA agent's verdict alone decides. */
+    agentOnly?: boolean
     notes: string
   }
   /** Reason the current attempt failed. */

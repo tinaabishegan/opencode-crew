@@ -141,6 +141,43 @@ export function recordVerdict(
   return "failed"
 }
 
+export type MergeGate = { ok: true } | { ok: false; reason: string }
+
+/** Hard gate for `crew_merge`: only a task whose review passed may be merged. */
+export function canMerge(task: CrewTask): MergeGate {
+  switch (task.stage) {
+    case "review_passed":
+      return { ok: true }
+    case "building":
+      return { ok: false, reason: "its review has not passed yet (stage building)" }
+    case "reviewing":
+      return { ok: false, reason: "its review is still in progress — wait for the reviewer's crew_verdict" }
+    case "qa_running":
+      return { ok: false, reason: "it was already merged and QA is running" }
+    case "merging":
+      return { ok: false, reason: "it is already being merged" }
+    case "failed":
+      return { ok: false, reason: `it failed (${task.failure ?? "no detail"}) — use crew_retry or crew_abandon` }
+    case "done":
+      return { ok: false, reason: "already merged/done — QA passed" }
+    case "abandoned":
+      return { ok: false, reason: "it was abandoned" }
+    default:
+      return { ok: false, reason: `its stage is ${String(task.stage)}` }
+  }
+}
+
+/** Record a successful merge: the task is now in QA, with a fresh QA record. */
+export function markMerged(task: CrewTask, commit: string, now: number): void {
+  task.stage = "qa_running"
+  task.health = "ok"
+  task.merge = { commit }
+  task.qa = { status: "running", commands: [], notes: "" }
+  task.failure = undefined
+  task.stalledReason = undefined
+  task.time.updatedAt = now
+}
+
 /**
  * Start a new attempt after a failure or stall: stage back to building, health
  * ok, attempt + 1, review/merge/QA records and failure/stall markers cleared,

@@ -288,6 +288,29 @@ export function crewVerdictTool(engine: CrewEngine): ToolDef {
   }
 }
 
+const MERGE_SCHEMA = {
+  type: "object",
+  properties: {
+    taskID: {
+      type: "string",
+      minLength: 1,
+      description: "The task whose review passed (e.g. T-1).",
+    },
+  },
+  required: ["taskID"],
+  additionalProperties: false,
+} as const
+
+export function crewMergeTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "merge",
+    description:
+      "Coordinator: merge a task whose review passed (stage review_passed only) into the configured merge target. Refuses unless the task worktree is clean and the main checkout is on the target branch and clean. On conflict it aborts the merge, fails the task and wakes the coordinator with the conflicted files. On success it removes the task worktree (branch kept), moves the task to qa_running, runs roles.qa.commands in the merged checkout and, when they all exit 0, starts the crew-qa agent with the diff summary and command results (agent-only when no commands are configured).",
+    input: MERGE_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.mergeHandler(context.sessionID, input),
+  }
+}
+
 /** Every Crew tool for the current build; later tasks extend this list. */
 export function crewToolDefs(engine: CrewEngine): ToolDef[] {
   return [
@@ -298,5 +321,6 @@ export function crewToolDefs(engine: CrewEngine): ToolDef[] {
     crewDispatchTool(engine),
     crewReviewTool(engine),
     crewVerdictTool(engine),
+    crewMergeTool(engine),
   ]
 }

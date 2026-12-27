@@ -90,6 +90,8 @@ export interface CrewTask {
     commands: TaskQaCommand[]
     agentVerdict?: "pass" | "fail"
     checks?: string[]
+    /** True when roles.qa.commands is empty, so the QA agent's verdict alone decides. */
+    agentOnly?: boolean
     notes: string
   }
   failure?: string
