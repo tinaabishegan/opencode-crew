@@ -9,8 +9,10 @@ import {
   type UiAction,
   type UiState,
 } from "./lib/store.ts"
-import type { ActInput, ActResult, CrewSnapshot } from "./lib/types.ts"
+import type { ActInput, ActResult, AgentSegment, CrewSnapshot } from "./lib/types.ts"
+import { unseenWhileScrolled } from "./lib/feed.ts"
 import { renderOverview } from "./view/Overview.ts"
+import type { TimelineHover } from "./view/Timeline.ts"
 
 /**
  * Crew GUI half: the Mission Control panel.
@@ -30,6 +32,15 @@ interface PanelState {
   dirty: boolean
   refetchTimer: number | null
   ticker: number | null
+  /** Timeline segments (runtime only, never persisted). */
+  segments: AgentSegment[]
+  segmentsFetched: boolean
+  segmentsInFlight: boolean
+  segmentsDirty: boolean
+  timelineHover: TimelineHover | null
+  /** Feed scroll state: paused while the reader is away from the top. */
+  feedScrolledUp: boolean
+  feedLastSeenAt: number
 }
 
 export default plugin.defineWindow((ctx) => {
@@ -41,6 +52,39 @@ export default plugin.defineWindow((ctx) => {
   const changed = ctx.CreateSignal<[]>()
   const panels = new Map<string, PanelState>()
   const uiStore = Store.SessionValue<PersistedUi>("crew.ui", DEFAULT_PERSISTED_UI)
+  const searchEditor = ctx.CreateEditor("")
+
+  let searchSessionId: string | null = null
+  let searchEditorSession: string | null = null
+  const searchConn = searchEditor.Changed.Connect((text: string) => {
+    const sid = searchSessionId
+    if (!sid) return
+    const st = panels.get(sid)
+    if (!st || st.ui.query === text) return
+    st.ui = reduceUi(st.ui, { type: "query", query: text })
+    uiStore.Set(sid, persistableUi(st.ui))
+    changed.Fire()
+  })
+  // Esc inside the search field: close the drawer if open, else clear the
+  // query and filter (same meaning as Esc on the panel frame), then blur so
+  // the panel's keymap takes over again.
+  const searchKeyConn = searchEditor.KeyPressed.Connect((key: string) => {
+    if (key !== "Escape") return
+    const sid = searchSessionId
+    if (!sid) return
+    const st = panels.get(sid)
+    if (!st) return
+    if (st.ui.drawerOpen) {
+      st.ui = reduceUi(st.ui, { type: "closeDrawer" })
+    } else {
+      if (searchEditor.Text() !== "") searchEditor.SetText("")
+      if (st.ui.query !== "") st.ui = reduceUi(st.ui, { type: "query", query: "" })
+      if (st.ui.filter !== "all") st.ui = reduceUi(st.ui, { type: "filter", filter: "all" })
+    }
+    uiStore.Set(sid, persistableUi(st.ui))
+    searchEditor.Blur()
+    changed.Fire()
+  })
 
   const stateFor = (sessionId: string): PanelState => {
     let st = panels.get(sessionId)
@@ -53,6 +97,13 @@ export default plugin.defineWindow((ctx) => {
         dirty: false,
         refetchTimer: null,
         ticker: null,
+        segments: [],
+        segmentsFetched: false,
+        segmentsInFlight: false,
+        segmentsDirty: false,
+        timelineHover: null,
+        feedScrolledUp: false,
+        feedLastSeenAt: 0,
       }
       panels.set(sessionId, st)
     }
@@ -96,12 +147,41 @@ export default plugin.defineWindow((ctx) => {
     }
   }
 
+  const fetchTimeline = async (sessionId: string): Promise<void> => {
+    const st = stateFor(sessionId)
+    if (st.segmentsInFlight) {
+      st.segmentsDirty = true
+      return
+    }
+    st.segmentsInFlight = true
+    try {
+      const res = await Server.RpcAsync<{ output?: AgentSegment[] }>("crew", "timeline", { sessionID: sessionId })
+      const segs = res.ok ? res.json?.output : undefined
+      if (res.ok && Array.isArray(segs)) st.segments = segs
+    } catch {
+      // Keep the last good timeline; the snapshot error path reports load issues.
+    } finally {
+      st.segmentsInFlight = false
+      st.segmentsFetched = true
+      changed.Fire()
+      if (st.segmentsDirty) {
+        st.segmentsDirty = false
+        scheduleRefetch(sessionId)
+      }
+    }
+  }
+
+  const refresh = (sessionId: string): void => {
+    void fetchSnapshot(sessionId)
+    void fetchTimeline(sessionId)
+  }
+
   const scheduleRefetch = (sessionId: string): void => {
     const st = stateFor(sessionId)
     if (st.refetchTimer !== null) return
     st.refetchTimer = setTimeout(() => {
       st.refetchTimer = null
-      void fetchSnapshot(sessionId)
+      refresh(sessionId)
     }, REFETCH_COALESCE_MS)
   }
 
@@ -159,6 +239,15 @@ export default plugin.defineWindow((ctx) => {
       if (!sessionId) return ui.text("No session selected", { pad: 10, color: "text-weak", size: 12 })
       const st = stateFor(sessionId)
       if (!st.fetched && !st.inFlight) void fetchSnapshot(sessionId)
+      if (!st.segmentsFetched && !st.segmentsInFlight) void fetchTimeline(sessionId)
+
+      // One host search field is shared by the panels of this window; keep its
+      // text in sync with the session whose panel is being rendered.
+      searchSessionId = sessionId
+      if (searchEditorSession !== sessionId) {
+        searchEditorSession = sessionId
+        if (searchEditor.Text() !== st.ui.query) searchEditor.SetText(st.ui.query)
+      }
 
       // Elapsed timers tick once a second only while the panel is active.
       if (props.active) {
@@ -172,6 +261,11 @@ export default plugin.defineWindow((ctx) => {
         st.ticker = null
       }
 
+      const unseen = unseenWhileScrolled(
+        { scrolledUp: st.feedScrolledUp, lastSeenAt: st.feedLastSeenAt },
+        st.ui.snapshot ?? { feed: [] },
+      )
+
       return renderOverview(view, {
         snap: st.ui.snapshot,
         ui: st.ui,
@@ -181,9 +275,50 @@ export default plugin.defineWindow((ctx) => {
         error: st.error,
         reducedMotion: view.reducedMotion,
         panelHeight: props.height,
+        panelWidth: props.width,
+        searchEditor,
+        segments: st.segments,
+        timelineHover: st.timelineHover,
+        feedUnseen: unseen,
         onAction: (action: UiAction) => {
           st.ui = reduceUi(st.ui, action)
           // Persist the plain slice per session (never the snapshot).
+          uiStore.Set(sessionId, persistableUi(st.ui))
+          changed.Fire()
+        },
+        onTimelineHover: (next: TimelineHover | null) => {
+          const prev = st.timelineHover
+          if (prev?.sessionID === next?.sessionID && prev?.index === next?.index) return
+          st.timelineHover = next
+          changed.Fire()
+        },
+        onFeedVisibleRows: (first: number) => {
+          if (first > 0) {
+            if (!st.feedScrolledUp) {
+              st.feedScrolledUp = true
+              st.feedLastSeenAt = st.ui.snapshot?.feed?.[0]?.at ?? Date.now()
+              if (st.ui.follow) {
+                st.ui = reduceUi(st.ui, { type: "follow", follow: false })
+                uiStore.Set(sessionId, persistableUi(st.ui))
+              }
+              changed.Fire()
+            }
+          } else if (st.feedScrolledUp) {
+            st.feedScrolledUp = false
+            st.feedLastSeenAt = Date.now()
+            if (!st.ui.follow) {
+              st.ui = reduceUi(st.ui, { type: "follow", follow: true })
+              uiStore.Set(sessionId, persistableUi(st.ui))
+            }
+            changed.Fire()
+          }
+        },
+        onFeedFollow: (follow: boolean) => {
+          if (follow) {
+            st.feedScrolledUp = false
+            st.feedLastSeenAt = Date.now()
+          }
+          st.ui = reduceUi(st.ui, { type: "follow", follow })
           uiStore.Set(sessionId, persistableUi(st.ui))
           changed.Fire()
         },
@@ -204,8 +339,9 @@ export default plugin.defineWindow((ctx) => {
         },
         onRetry: () => {
           st.fetched = false
+          st.segmentsFetched = false
           st.error = null
-          void fetchSnapshot(sessionId)
+          refresh(sessionId)
         },
       })
     },
@@ -223,6 +359,8 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.Disposing.Connect(() => {
     eventConn.Disconnect()
+    searchConn.Disconnect()
+    searchKeyConn.Disconnect()
     for (const st of panels.values()) {
       if (st.refetchTimer !== null) clearTimeout(st.refetchTimer)
       if (st.ticker !== null) clearInterval(st.ticker)

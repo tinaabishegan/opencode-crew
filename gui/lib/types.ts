@@ -128,6 +128,17 @@ export interface Need {
   createdAt: number
 }
 
+export type SegmentKind = "work" | "tool" | "blocked" | "idle"
+
+/** One timeline bar as returned by RPC `crew.timeline` (mirrors `AgentSegment` in src/crew/types.ts). */
+export interface AgentSegment {
+  sessionID: string
+  kind: SegmentKind
+  start: number
+  end: number
+  label: string
+}
+
 export type FeedKind = "status" | "tool" | "update" | "report" | "gate" | "escalation"
 
 export interface FeedEntry {

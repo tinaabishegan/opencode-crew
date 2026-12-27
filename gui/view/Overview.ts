@@ -1,16 +1,30 @@
 import ui from "@opencode/ui"
-import type { ActInput, AgentNode, CrewSnapshot, CrewTask, Need } from "../lib/types.ts"
-import type { UiAction, UiState } from "../lib/store.ts"
-import { drawerModel, formatElapsed, needsCount, pipelineColumns, summary, type DrawerModel, type PipelineChip } from "../lib/selectors.ts"
+import type { ActInput, AgentNode, AgentSegment, CrewSnapshot, CrewTask, Need } from "../lib/types.ts"
+import type { FeedKindFilter, UiAction, UiState, UiTab } from "../lib/store.ts"
+import {
+  cycleNeedSession,
+  drawerModel,
+  formatElapsed,
+  moveSelection,
+  navRows,
+  needsCount,
+  pipelineColumns,
+  summary,
+  type AgentFilter,
+  type DrawerModel,
+  type PipelineChip,
+} from "../lib/selectors.ts"
 import { renderNeedsYou } from "./NeedsYou.ts"
 import { renderAgentTree } from "./AgentTree.ts"
 import { renderDetailDrawer } from "./DetailDrawer.ts"
+import { renderTimeline, type TimelineHover } from "./Timeline.ts"
+import { renderFeed } from "./Feed.ts"
 import { tooltipText } from "../theme.ts"
 
 /**
- * Overview tab of the Crew Mission Control panel: header, Needs you (pinned),
- * summary bar, agent tree + in-place detail drawer in a vertical split pane,
- * and the five-column pipeline strip.
+ * Crew Mission Control panel root: header + tabs (Overview / Timeline / Feed),
+ * the panel-wide keyboard keymap layer, and the Overview tab body (Needs you,
+ * summary, filters and search, agent tree + in-place detail drawer, pipeline).
  */
 
 export interface OverviewProps {
@@ -23,6 +37,15 @@ export interface OverviewProps {
   reducedMotion?: boolean
   /** Panel pane height in points, used to translate split-pane sizes into drawer height. */
   panelHeight?: number
+  /** Panel pane width in points, used to fit the Timeline canvas. */
+  panelWidth?: number
+  /** Host-owned search field content for the Overview tree. */
+  searchEditor: Editor
+  /** Timeline segments from RPC `crew.timeline`. */
+  segments: AgentSegment[]
+  timelineHover: TimelineHover | null
+  /** Feed entries newer than what the reader has seen while scrolled up. */
+  feedUnseen: number
   onAction(action: UiAction): void
   onAct(input: ActInput): void
   onOpenSession(sessionID: string): void
@@ -30,7 +53,23 @@ export interface OverviewProps {
   onCopy(text: string): void
   onOpenConfig?(need: Need): void
   onRetry?(): void
+  onTimelineHover(next: TimelineHover | null): void
+  onFeedVisibleRows(first: number, last: number): void
+  onFeedFollow(follow: boolean): void
 }
+
+const TABS: Array<{ id: UiTab; label: string }> = [
+  { id: "overview", label: "Overview" },
+  { id: "timeline", label: "Timeline" },
+  { id: "feed", label: "Feed" },
+]
+
+const FILTERS: Array<{ id: AgentFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "working", label: "Working" },
+  { id: "needs", label: "Needs you" },
+  { id: "done", label: "Done" },
+]
 
 function treeVersion(snap: CrewSnapshot, ui: UiState, now: number): string {
   const anyTimer = snap.agents.some(
@@ -128,7 +167,7 @@ function markerColor(marker: PipelineChip["marker"]): Color {
 
 function renderHeader(view: View, p: OverviewProps): UiNode | null {
   const snap = p.snap
-  const version = `${snap?.rootID ?? ""}:${snap?.title ?? ""}:${snap?.version ?? ""}:${snap ? 1 : 0}`
+  const version = `${snap?.rootID ?? ""}:${snap?.title ?? ""}:${snap?.version ?? ""}:${snap ? 1 : 0}:${p.ui.tab}`
   return view.Memo("crew-header", version, () => {
     const title = snap?.title || "Crew"
     return ui.col(
@@ -137,6 +176,7 @@ function renderHeader(view: View, p: OverviewProps): UiNode | null {
         pad: 10,
         pl: 12,
         pr: 12,
+        pb: 6,
         gap: 4,
         fill: "bg-weak",
         border: "border-weak",
@@ -152,10 +192,18 @@ function renderHeader(view: View, p: OverviewProps): UiNode | null {
             ui.text(snap ? "Live" : "Connecting", { size: 10, color: "text-weak" }),
           ]),
         ]),
-        ui.row({ align: "center", gap: 6 }, [
-          ui.pill({ text: "Overview", tone: "accent" }),
-          ui.text("Timeline", { size: 11, color: "text-weaker" }),
-          ui.text("Feed", { size: 11, color: "text-weaker" }),
+        ui.row({ key: "crew-tabs-row", align: "center", gap: 6 }, [
+          ui.tabs({
+            key: "crew-tabs",
+            items: TABS.map((t) => ({ id: t.id, label: t.label })),
+            value: p.ui.tab,
+            variant: "pill",
+            size: "small",
+            onChange: view.Handler((ev: UiEvent) => {
+              const tab = ev.value
+              if (tab === "overview" || tab === "timeline" || tab === "feed") p.onAction({ type: "tab", tab })
+            }),
+          }),
           ui.spacer({ grow: 1 }),
           ...(snap
             ? [ui.text(`v${snap.version}`, { size: 10, color: "text-weaker", mono: true })]
@@ -186,6 +234,49 @@ function renderSummary(view: View, snap: CrewSnapshot): UiNode {
       size: 12,
       weight: s.needs > 0 ? "semibold" : "regular",
       color: s.needs > 0 ? "status-warning" : "text-weaker",
+    }),
+  ])
+}
+
+function filterChip(view: View, id: AgentFilter, label: string, active: boolean, onPress: () => void): UiNode {
+  return ui.box(
+    {
+      key: `filter-${id}`,
+      pad: 3,
+      px: 8,
+      radius: 10,
+      fill: active ? "surface-selected" : "surface-1",
+      border: active ? "accent" : "border-weak",
+      borderWidth: 1,
+      cursor: "pointer",
+      hover: "surface-hover",
+      onPress: view.Handler(onPress),
+      role: "button",
+      label: `${label} agents`,
+    },
+    [ui.text(label, { size: 11, weight: active ? "semibold" : "regular", color: active ? "text-strong" : "text-weak" })],
+  )
+}
+
+function renderFilterBar(view: View, p: OverviewProps): UiNode {
+  const chips = FILTERS.map((f) =>
+    filterChip(view, f.id, f.label, p.ui.filter === f.id, () => p.onAction({ type: "filter", filter: f.id })),
+  )
+  return ui.col({ key: "crew-filterbar", gap: 6 }, [
+    ui.row({ key: "crew-filter-chips", gap: 4, wrap: true, align: "center" }, chips),
+    ui.field({
+      key: "crew-search",
+      editor: p.searchEditor,
+      placeholder: "Search name, role, task, branch",
+      size: "small",
+      icon: "magnifying-glass",
+      variant: "default",
+      keys: ["Escape"],
+      clearable: p.searchEditor.Text().length > 0,
+      w: "full",
+      onSubmit: view.Handler((ev: UiEvent) => {
+        p.onAction({ type: "query", query: ev.text ?? p.searchEditor.Text() })
+      }),
     }),
   ])
 }
@@ -310,11 +401,78 @@ const MIN_DRAWER_HEIGHT = 120
 
 export function renderOverview(view: View, p: OverviewProps): UiNode {
   const snap = p.snap
+  const st = p.ui
   const panelH =
     typeof p.panelHeight === "number" && Number.isFinite(p.panelHeight) && p.panelHeight > 240 ? p.panelHeight : 620
+
+  // Panel keymap layer: works while focus is on the frame or inside it, outside
+  // a text field. Keys are only claimed on tabs where they mean something.
+  const keys =
+    st.tab === "overview" && snap
+      ? ["Escape", "ArrowUp", "ArrowDown", "Enter", "n", "shift+n", "/"]
+      : ["Escape", "n", "shift+n", "/"]
+
   const onKey = view.Handler((ev: UiEvent) => {
-    if (ev.keyName === "Escape" && p.ui.drawerOpen) p.onAction({ type: "closeDrawer" })
+    const key = ev.keyName ?? ""
+    if (key === "Escape") {
+      if (st.drawerOpen) {
+        p.onAction({ type: "closeDrawer" })
+        return
+      }
+      if (st.tab === "overview" && (st.query !== "" || st.filter !== "all")) {
+        if (st.query !== "") {
+          p.searchEditor.SetText("")
+          p.onAction({ type: "query", query: "" })
+        }
+        if (st.filter !== "all") p.onAction({ type: "filter", filter: "all" })
+      }
+      return
+    }
+    if (!snap) return
+    if (key === "n" || key === "shift+n" || key === "N") {
+      const dir = key === "n" ? 1 : -1
+      const sid = cycleNeedSession(snap.needs, st.selectedId, dir)
+      if (!sid) return
+      if (st.tab !== "overview") p.onAction({ type: "tab", tab: "overview" })
+      p.onAction({ type: "openAgent", id: sid })
+      return
+    }
+    if (key === "/") {
+      if (st.tab !== "overview") p.onAction({ type: "tab", tab: "overview" })
+      // Defer so the field (re)rendered for the Overview tab is in place first.
+      try {
+        task.delay(st.tab !== "overview" ? 0.1 : 0.05, () => {
+          try {
+            p.searchEditor.Focus()
+          } catch {
+            /* field not ready */
+          }
+        })
+      } catch {
+        p.searchEditor.Focus()
+      }
+      return
+    }
+    if (st.tab !== "overview") return
+    if (key === "ArrowDown" || key === "ArrowUp") {
+      const rows = navRows(snap, st.collapsed, st.filter, st.query)
+      const target = moveSelection(rows, st.selectedId, key === "ArrowDown" ? 1 : -1)
+      if (!target || target === st.selectedId) return
+      p.onAction({ type: "select", id: target })
+      return
+    }
+    if (key === "Enter") {
+      const rows = navRows(snap, st.collapsed, st.filter, st.query)
+      if (rows.length === 0) return
+      const target =
+        st.selectedId && rows.some((r) => r.agent.sessionID === st.selectedId)
+          ? st.selectedId
+          : rows[0].agent.sessionID
+      p.onAction({ type: "select", id: target })
+      return
+    }
   })
+
   const rootProps: UiFrameProps = {
     key: "crew-overview",
     w: "full",
@@ -322,7 +480,9 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
     grow: 1,
     direction: "col",
     fill: "bg-base",
-    keys: ["Escape"],
+    focusable: true,
+    label: "Crew panel",
+    keys,
     onKey,
   }
 
@@ -333,91 +493,131 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
     ])
   }
 
-  const model = p.ui.drawerOpen ? drawerModel(snap, p.ui.selectedId) : null
-  const topItems: Array<UiNode | null | false> = []
-  if (p.error) {
-    topItems.push(
-      ui.box({ key: "crew-error-banner", pad: 6, px: 8, radius: 6, fill: "status-danger-bg", border: "status-danger", borderWidth: 1 }, [
-        ui.text(p.error, { size: 11, color: "status-danger", wrap: true }),
-      ]),
-    )
-  }
-  topItems.push(
-    renderNeedsYou(view, {
-      snap,
-      now: p.now,
-      act: p.onAct,
-      openSession: p.onOpenSession,
-      ...(p.onOpenConfig ? { openConfig: p.onOpenConfig } : {}),
-    }),
-  )
-  topItems.push(
-    view.Memo("crew-summary-section", `${snap.totals.working}:${snap.totals.done}:${needsCount(snap)}`, () =>
-      renderSummary(view, snap),
-    ),
-  )
-  const top = ui.col({ key: "crew-top", pad: 10, pb: 6, gap: 8 }, topItems)
-
-  // The tree pane keeps its own memo key so selecting agents only swaps the
-  // drawer below; the tree itself stays mounted above the drawer.
-  const treePane = ui.col({ key: "crew-tree-pane", w: "full", grow: 1, scrollY: true, pad: 10, pt: 6, gap: 10 }, [
-    view.Memo("crew-tree-section", treeVersion(snap, p.ui, p.now), () =>
-      renderAgentTree(view, {
+  let content: UiNode
+  if (st.tab === "timeline") {
+    content = ui.col({ key: "crew-tab-body", grow: 1, w: "full" }, [
+      renderTimeline(view, {
+        snap,
+        segments: p.segments,
+        now: p.now,
+        panelWidth: p.panelWidth,
+        hover: p.timelineHover,
+        onHover: p.onTimelineHover,
+        onPick: (sid) => {
+          p.onAction({ type: "openAgent", id: sid })
+          p.onAction({ type: "tab", tab: "overview" })
+        },
+      }),
+    ])
+  } else if (st.tab === "feed") {
+    content = ui.col({ key: "crew-tab-body", grow: 1, w: "full" }, [
+      renderFeed(view, {
         snap,
         now: p.now,
-        collapsed: p.ui.collapsed,
-        selectedId: p.ui.selectedId,
-        filter: p.ui.filter,
-        query: p.ui.query,
-        reducedMotion: p.reducedMotion,
-        onSelect: (id) => p.onAction({ type: "select", id }),
-        onToggleCollapse: (id) => p.onAction({ type: "toggleCollapse", id }),
+        kind: st.feedKind,
+        follow: st.follow,
+        unseen: p.feedUnseen,
+        onKind: (kind: FeedKindFilter) => p.onAction({ type: "feedKind", kind }),
+        onFollow: p.onFeedFollow,
+        onSelectAgent: (sid) => {
+          p.onAction({ type: "openAgent", id: sid })
+          p.onAction({ type: "tab", tab: "overview" })
+        },
+        onVisibleRows: p.onFeedVisibleRows,
       }),
-    ),
-    view.Memo("crew-pipeline-section", pipelineVersion(snap), () => renderPipeline(view, snap, p.onAction)),
-  ])
+    ])
+  } else {
+    const model = st.drawerOpen ? drawerModel(snap, st.selectedId) : null
+    const topItems: Array<UiNode | null | false> = []
+    if (p.error) {
+      topItems.push(
+        ui.box({ key: "crew-error-banner", pad: 6, px: 8, radius: 6, fill: "status-danger-bg", border: "status-danger", borderWidth: 1 }, [
+          ui.text(p.error, { size: 11, color: "status-danger", wrap: true }),
+        ]),
+      )
+    }
+    topItems.push(
+      renderNeedsYou(view, {
+        snap,
+        now: p.now,
+        act: p.onAct,
+        openSession: p.onOpenSession,
+        ...(p.onOpenConfig ? { openConfig: p.onOpenConfig } : {}),
+      }),
+    )
+    topItems.push(
+      view.Memo("crew-summary-section", `${snap.totals.working}:${snap.totals.done}:${needsCount(snap)}`, () =>
+        renderSummary(view, snap),
+      ),
+    )
+    topItems.push(
+      ui.col({ key: "crew-filterbar-wrap" }, [renderFilterBar(view, p)]),
+    )
+    const top = ui.col({ key: "crew-top", pad: 10, pb: 6, gap: 8 }, topItems)
 
-  let lower: UiNode = treePane
-  if (model) {
-    const total = panelH
-    const maxTree = Math.max(MIN_TREE_HEIGHT, total - MIN_DRAWER_HEIGHT)
-    const maxDrawer = Math.max(MIN_DRAWER_HEIGHT, total - MIN_TREE_HEIGHT)
-    const drawerH = Math.min(maxDrawer, Math.max(MIN_DRAWER_HEIGHT, p.ui.drawerHeight))
-    const treeSize = Math.min(maxTree, Math.max(MIN_TREE_HEIGHT, total - drawerH))
-    const onResize = view.Handler((ev: UiEvent) => {
-      if (typeof ev.size !== "number" || !Number.isFinite(ev.size)) return
-      const height = Math.round(Math.min(maxDrawer, Math.max(MIN_DRAWER_HEIGHT, total - ev.size)))
-      p.onAction({ type: "drawerHeight", height })
-    })
-    const drawer = ui.col({ key: "crew-drawer-pane", grow: 1, minH: 0, pad: 10, pt: 6 }, [
-      view.Memo("crew-drawer-section", drawerVersion(snap, model, p.ui, p.now), () =>
-        renderDetailDrawer(view, {
+    // The tree pane keeps its own memo key so selecting agents only swaps the
+    // drawer below; the tree itself stays mounted above the drawer.
+    const treePane = ui.col({ key: "crew-tree-pane", w: "full", grow: 1, scrollY: true, pad: 10, pt: 6, gap: 10 }, [
+      view.Memo("crew-tree-section", treeVersion(snap, st, p.now), () =>
+        renderAgentTree(view, {
           snap,
-          model,
           now: p.now,
-          onClose: () => p.onAction({ type: "closeDrawer" }),
-          onOpenChat: p.onOpenChat,
-          onCopy: p.onCopy,
-          onAct: p.onAct,
+          collapsed: st.collapsed,
+          selectedId: st.selectedId,
+          filter: st.filter,
+          query: st.query,
+          reducedMotion: p.reducedMotion,
+          onSelect: (id) => p.onAction({ type: "select", id }),
+          onToggleCollapse: (id) => p.onAction({ type: "toggleCollapse", id }),
         }),
       ),
+      view.Memo("crew-pipeline-section", pipelineVersion(snap), () => renderPipeline(view, snap, p.onAction)),
     ])
-    lower = ui.splitPane(
-      {
-        key: "crew-split",
-        dir: "vertical",
-        grow: 1,
-        w: "full",
-        size: treeSize,
-        minSize: MIN_TREE_HEIGHT,
-        maxSize: maxTree,
-        onResize,
-      },
-      [treePane, drawer],
-    )
+
+    let lower: UiNode = treePane
+    if (model) {
+      const total = panelH
+      const maxTree = Math.max(MIN_TREE_HEIGHT, total - MIN_DRAWER_HEIGHT)
+      const maxDrawer = Math.max(MIN_DRAWER_HEIGHT, total - MIN_TREE_HEIGHT)
+      const drawerH = Math.min(maxDrawer, Math.max(MIN_DRAWER_HEIGHT, st.drawerHeight))
+      const treeSize = Math.min(maxTree, Math.max(MIN_TREE_HEIGHT, total - drawerH))
+      const onResize = view.Handler((ev: UiEvent) => {
+        if (typeof ev.size !== "number" || !Number.isFinite(ev.size)) return
+        const height = Math.round(Math.min(maxDrawer, Math.max(MIN_DRAWER_HEIGHT, total - ev.size)))
+        p.onAction({ type: "drawerHeight", height })
+      })
+      const drawer = ui.col({ key: "crew-drawer-pane", grow: 1, minH: 0, pad: 10, pt: 6 }, [
+        view.Memo("crew-drawer-section", drawerVersion(snap, model, st, p.now), () =>
+          renderDetailDrawer(view, {
+            snap,
+            model,
+            now: p.now,
+            onClose: () => p.onAction({ type: "closeDrawer" }),
+            onOpenChat: p.onOpenChat,
+            onCopy: p.onCopy,
+            onAct: p.onAct,
+          }),
+        ),
+      ])
+      lower = ui.splitPane(
+        {
+          key: "crew-split",
+          dir: "vertical",
+          grow: 1,
+          w: "full",
+          size: treeSize,
+          minSize: MIN_TREE_HEIGHT,
+          maxSize: maxTree,
+          onResize,
+        },
+        [treePane, drawer],
+      )
+    }
+
+    content = ui.col({ key: "crew-body", grow: 1, w: "full", gap: 0 }, [top, lower])
   }
 
-  return ui.frame(rootProps, [renderHeader(view, p), top, lower])
+  return ui.frame(rootProps, [renderHeader(view, p), content])
 }
 
 /** Exported for the panel header's summary needs count if later views want it. */

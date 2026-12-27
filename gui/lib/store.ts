@@ -1,4 +1,4 @@
-import type { CrewSnapshot } from "./types.ts"
+import type { CrewSnapshot, FeedKind } from "./types.ts"
 
 /**
  * Pure UI state for the Crew panel: the snapshot received over RPC plus local
@@ -8,6 +8,7 @@ import type { CrewSnapshot } from "./types.ts"
 
 export type UiTab = "overview" | "timeline" | "feed"
 export type UiFilter = "all" | "working" | "needs" | "done"
+export type FeedKindFilter = FeedKind | "all"
 
 export interface UiState {
   snapshot: CrewSnapshot | null
@@ -19,11 +20,16 @@ export interface UiState {
   collapsed: string[]
   drawerHeight: number
   modelsOpen: boolean
+  /** Feed auto-follow (newest at top); paused by scrolling away or the toggle. */
+  follow: boolean
+  /** Feed kind filter on the Feed tab. */
+  feedKind: FeedKindFilter
 }
 
 export type UiAction =
   | { type: "snapshot"; snap: CrewSnapshot }
   | { type: "select"; id: string }
+  | { type: "openAgent"; id: string }
   | { type: "closeDrawer" }
   | { type: "tab"; tab: UiTab }
   | { type: "filter"; filter: UiFilter }
@@ -31,6 +37,8 @@ export type UiAction =
   | { type: "toggleCollapse"; id: string }
   | { type: "drawerHeight"; height: number }
   | { type: "modelsOpen"; open: boolean }
+  | { type: "follow"; follow: boolean }
+  | { type: "feedKind"; kind: FeedKindFilter }
 
 export const DEFAULT_DRAWER_HEIGHT = 280
 
@@ -45,6 +53,8 @@ export function createUiState(): UiState {
     collapsed: [],
     drawerHeight: DEFAULT_DRAWER_HEIGHT,
     modelsOpen: false,
+    follow: true,
+    feedKind: "all",
   }
 }
 
@@ -58,6 +68,8 @@ export interface PersistedUi {
   query: string
   collapsed: string[]
   modelsOpen: boolean
+  follow: boolean
+  feedKind: FeedKindFilter
 }
 
 export const DEFAULT_PERSISTED_UI: PersistedUi = Object.freeze({
@@ -69,6 +81,8 @@ export const DEFAULT_PERSISTED_UI: PersistedUi = Object.freeze({
   query: "",
   collapsed: [],
   modelsOpen: false,
+  follow: true,
+  feedKind: "all",
 })
 
 export function persistableUi(state: UiState): PersistedUi {
@@ -81,11 +95,14 @@ export function persistableUi(state: UiState): PersistedUi {
     query: state.query,
     collapsed: [...state.collapsed],
     modelsOpen: state.modelsOpen,
+    follow: state.follow,
+    feedKind: state.feedKind,
   }
 }
 
 const UI_TABS: UiTab[] = ["overview", "timeline", "feed"]
 const UI_FILTERS: UiFilter[] = ["all", "working", "needs", "done"]
+const FEED_KIND_FILTERS: FeedKindFilter[] = ["all", "status", "tool", "update", "report", "gate", "escalation"]
 
 /** Rebuild UiState from an untyped stored value; invalid fields fall back to defaults. */
 export function restoreUiState(saved: unknown): UiState {
@@ -106,6 +123,11 @@ export function restoreUiState(saved: unknown): UiState {
     query: typeof s.query === "string" ? s.query : base.query,
     collapsed: Array.isArray(s.collapsed) ? s.collapsed.filter((x): x is string => typeof x === "string") : [],
     modelsOpen: s.modelsOpen === true,
+    follow: typeof s.follow === "boolean" ? s.follow : base.follow,
+    feedKind:
+      typeof s.feedKind === "string" && (FEED_KIND_FILTERS as string[]).includes(s.feedKind)
+        ? (s.feedKind as FeedKindFilter)
+        : base.feedKind,
   }
 }
 
@@ -121,6 +143,10 @@ export function reduceUi(state: UiState, action: UiAction): UiState {
       }
       return { ...state, selectedId: action.id, drawerOpen: true }
     }
+    case "openAgent":
+      // Same as select without the toggle: used by keyboard navigation,
+      // timeline bars, feed entries and needs jumps.
+      return { ...state, selectedId: action.id, drawerOpen: true }
     case "closeDrawer":
       return { ...state, selectedId: null, drawerOpen: false }
     case "tab":
@@ -140,6 +166,10 @@ export function reduceUi(state: UiState, action: UiAction): UiState {
       return { ...state, drawerHeight: Math.max(0, Math.round(action.height)) }
     case "modelsOpen":
       return { ...state, modelsOpen: action.open }
+    case "follow":
+      return { ...state, follow: action.follow }
+    case "feedKind":
+      return { ...state, feedKind: action.kind }
     default:
       return state
   }

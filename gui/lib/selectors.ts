@@ -1,4 +1,4 @@
-import type { AgentNode, AgentState, CrewSnapshot, CrewTask, FeedEntry } from "./types.ts"
+import type { AgentNode, AgentState, CrewSnapshot, CrewTask, FeedEntry, Need } from "./types.ts"
 
 /**
  * Pure selectors feeding the Crew panel. No host or ambient types here so the
@@ -133,6 +133,34 @@ export function filterAgents(rows: TreeRow[], filter: AgentFilter, query: string
       .toLowerCase()
     return haystack.includes(q)
   })
+}
+
+/** The rows the Overview tree actually shows: expanded, filtered and searched, in display order. */
+export function navRows(snap: CrewSnapshot, collapsed: string[], filter: AgentFilter, query: string): TreeRow[] {
+  return filterAgents(visibleRows(snap.agents, collapsed), filter, query, snap.tasks)
+}
+
+/** Next/previous selection over the visible rows; clamps at the ends and jumps to an end when the selection is hidden. */
+export function moveSelection(rows: TreeRow[], selectedId: string | null, delta: 1 | -1): string | null {
+  if (rows.length === 0) return null
+  const ids = rows.map((r) => r.agent.sessionID)
+  const idx = selectedId ? ids.indexOf(selectedId) : -1
+  if (idx < 0) return delta > 0 ? ids[0] : ids[ids.length - 1]
+  const next = Math.min(ids.length - 1, Math.max(0, idx + delta))
+  return ids[next]
+}
+
+/** Next/previous human-facing need target over unique sessions (for the `n` / `N` keys); null when there are none. */
+export function cycleNeedSession(needs: Need[], selectedId: string | null, dir: 1 | -1): string | null {
+  if (needs.length === 0) return null
+  const sessions: string[] = []
+  for (const n of needs) {
+    if (n.sessionID && !sessions.includes(n.sessionID)) sessions.push(n.sessionID)
+  }
+  if (sessions.length === 0) return null
+  const idx = selectedId ? sessions.indexOf(selectedId) : -1
+  if (idx < 0) return dir > 0 ? sessions[0] : sessions[sessions.length - 1]
+  return sessions[(idx + dir + sessions.length) % sessions.length]
 }
 
 export function formatElapsed(ms: number): string {

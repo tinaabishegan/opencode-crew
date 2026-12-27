@@ -2,14 +2,17 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
   buildTree,
+  cycleNeedSession,
   filterAgents,
   formatElapsed,
+  moveSelection,
+  navRows,
   needsCount,
   pipelineColumns,
   summary,
   visibleRows,
 } from "../../gui/lib/selectors.ts"
-import type { AgentNode, CrewSnapshot, CrewTask } from "../../gui/lib/types.ts"
+import type { AgentNode, CrewSnapshot, CrewTask, Need } from "../../gui/lib/types.ts"
 
 let seq = 0
 function agent(over: Partial<AgentNode> & { sessionID: string; name: string }): AgentNode {
@@ -178,6 +181,51 @@ test("filterAgents query matches name, role, worktree branch and task title (cas
   // filter + query combine
   assert.equal(filterAgents(rows, "done", "api").length, 0)
   assert.deepEqual(filterAgents(rows, "done", "nobody"), [])
+})
+
+test("navRows is the visible, filtered tree in display order; moveSelection steps and clamps", () => {
+  const root = agent({ sessionID: "root", name: "coordinator", role: "coordinator", parentID: "root", state: "tool" })
+  const b = agent({ sessionID: "b", name: "@beta", parentID: "root", state: "tool" })
+  const bchild = agent({ sessionID: "bchild", name: "@child", parentID: "b", state: "done" })
+  const c = agent({ sessionID: "c", name: "@gamma", parentID: "root", state: "done" })
+  const s = snap({ agents: [root, b, bchild, c] })
+
+  assert.deepEqual(navRows(s, [], "all", "").map((r) => r.agent.sessionID), ["root", "b", "bchild", "c"])
+  // collapsed parents hide children, like the tree
+  assert.deepEqual(navRows(s, ["b"], "all", "").map((r) => r.agent.sessionID), ["root", "b", "c"])
+  // filter + query combine
+  assert.deepEqual(navRows(s, [], "working", "").map((r) => r.agent.sessionID), ["root", "b"])
+  assert.deepEqual(navRows(s, [], "all", "gamma").map((r) => r.agent.sessionID), ["c"])
+
+  const rows = navRows(s, [], "all", "")
+  assert.equal(moveSelection(rows, null, 1), "root")
+  assert.equal(moveSelection(rows, null, -1), "c")
+  assert.equal(moveSelection(rows, "root", 1), "b")
+  assert.equal(moveSelection(rows, "b", 1), "bchild")
+  assert.equal(moveSelection(rows, "c", 1), "c") // clamps at the end
+  assert.equal(moveSelection(rows, "root", -1), "root") // clamps at the start
+  assert.equal(moveSelection(rows, "bchild", -1), "b")
+  // selection vanished from the filtered rows: jump to an end
+  assert.equal(moveSelection(rows, "ghost", 1), "root")
+  assert.equal(moveSelection(rows, "ghost", -1), "c")
+  assert.equal(moveSelection([], null, 1), null)
+})
+
+function need(id: string, sessionID: string, over: Partial<Need> = {}): Need {
+  return { id, kind: "question", rootID: "root", sessionID, agentName: "@x", title: "t", createdAt: 1, ...over }
+}
+
+test("cycleNeedSession steps through unique need sessions and wraps", () => {
+  const needs = [need("n1", "root"), need("n2", "w1"), need("n3", "root")]
+  assert.equal(cycleNeedSession([], "root", 1), null)
+  assert.equal(cycleNeedSession(needs, null, 1), "root")
+  assert.equal(cycleNeedSession(needs, null, -1), "w1")
+  assert.equal(cycleNeedSession(needs, "root", 1), "w1")
+  assert.equal(cycleNeedSession(needs, "w1", 1), "root")
+  assert.equal(cycleNeedSession(needs, "root", -1), "w1")
+  // selection is not a need -> jump to the first / last need session
+  assert.equal(cycleNeedSession(needs, "other", 1), "root")
+  assert.equal(cycleNeedSession(needs, "other", -1), "w1")
 })
 
 test("pipelineColumns always returns the five columns in order", () => {
