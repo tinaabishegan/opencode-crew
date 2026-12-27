@@ -224,6 +224,70 @@ export function crewDispatchTool(engine: CrewEngine): ToolDef {
   }
 }
 
+const REVIEW_SCHEMA = {
+  type: "object",
+  properties: {
+    taskID: {
+      type: "string",
+      minLength: 1,
+      description: "The task to review (e.g. T-1).",
+    },
+    focus: {
+      type: "string",
+      description: "Optional focus for the reviewer (e.g. error handling or a specific file).",
+    },
+  },
+  required: ["taskID"],
+  additionalProperties: false,
+} as const
+
+export function crewReviewTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "review",
+    description:
+      "Coordinator: start the review round for a developer task that is in stage building and whose worker has finished. If the task's worktree has uncommitted changes or no commits beyond the merge target, the plugin asks the worker to commit and returns waiting_for_worker. Otherwise it moves the task to reviewing, creates a crew-reviewer session in the task worktree and prompts it to call crew_verdict. Returns status reviewing with the reviewer session id.",
+    input: REVIEW_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.reviewHandler(context.sessionID, input),
+  }
+}
+
+const VERDICT_SCHEMA = {
+  type: "object",
+  properties: {
+    taskID: {
+      type: "string",
+      minLength: 1,
+      description: "The task being reviewed (e.g. T-1).",
+    },
+    verdict: {
+      type: "string",
+      enum: ["pass", "fail"],
+      description: 'Reviewers: "pass" accepts the change; "fail" means changes requested (the developer is prompted with your notes).',
+    },
+    notes: {
+      type: "string",
+      description: "Actionable notes: blocking issues and what to change on fail; what you checked and any non-blocking remarks on pass.",
+    },
+    checks: {
+      type: "array",
+      items: { type: "string" },
+      description: "QA only: evidence paths and checks performed.",
+    },
+  },
+  required: ["taskID", "verdict", "notes"],
+  additionalProperties: false,
+} as const
+
+export function crewVerdictTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "verdict",
+    description:
+      "Reviewer (and QA): record your pass or fail verdict for a task. Accepted only from the session currently assigned as that task's reviewer (or QA) while the task is in its review/QA stage; the first verdict wins. A reviewer fail sends your notes to the developer as a fix request while rounds remain, and fails the task at maxRounds. Ending without calling crew_verdict counts as a failure.",
+    input: VERDICT_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.verdictHandler(context.sessionID, input),
+  }
+}
+
 /** Every Crew tool for the current build; later tasks extend this list. */
 export function crewToolDefs(engine: CrewEngine): ToolDef[] {
   return [
@@ -232,5 +296,7 @@ export function crewToolDefs(engine: CrewEngine): ToolDef[] {
     crewDecideTool(engine),
     crewEscalateTool(engine),
     crewDispatchTool(engine),
+    crewReviewTool(engine),
+    crewVerdictTool(engine),
   ]
 }

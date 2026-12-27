@@ -2,11 +2,20 @@ import { askWakeText } from "./asks.ts"
 import { DEFAULT_CONFIG, loadCrewConfig } from "./config.ts"
 import { oneLine } from "./describe.ts"
 import { CANCELLED_ANSWER, DISMISSED_ANSWER, createEscalations, type Escalations } from "./escalate.ts"
-import { createWakeQueue, wakeCoordinator } from "./messages.ts"
+import {
+  createWakeQueue,
+  researcherFinishedWake,
+  reviewFailed,
+  reviewFixPrompt,
+  reviewNoVerdict,
+  reviewPassed,
+  wakeCoordinator,
+  workerFinishedWake,
+} from "./messages.ts"
 import { formatModel, resolveModel, validateModel } from "./models.ts"
 import { buildBrief } from "./prompts.ts"
 import { addAsk, appendFeed, applyEvent, applyTask, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
-import { activeDeveloperTasks, newTask, nextTaskID, normalizeClaim, overlappingTask } from "./tasks.ts"
+import { activeDeveloperTasks, beginReview, failTask, findTask, isTerminal, newTask, nextTaskID, normalizeClaim, overlappingTask, recordVerdict } from "./tasks.ts"
 import { createTaskWorktree, currentBranch, developerSessionPermissions, removeTaskWorktree, slugify, type TaskWorktree } from "./worktrees.ts"
 import type { CrewDeps } from "./deps.ts"
 import type { Roots } from "./roots.ts"
@@ -114,6 +123,19 @@ export interface DispatchResult {
   data?: DispatchData
 }
 
+export type ReviewStatus = "reviewing" | "waiting_for_worker" | "refused"
+
+export interface ReviewResult {
+  ok: boolean
+  status: ReviewStatus
+  content: string
+  taskID?: string
+  /** The reviewer session ID for a started review. */
+  reviewID?: string
+}
+
+export type SessionOutcome = "succeeded" | "failed" | "interrupted"
+
 export interface CrewEngine {
   /** Set an agent's agent-written presence headline (`crew_update`). */
   presence(root: RootState, sessionID: string, note: string, now: number): Promise<boolean>
@@ -147,6 +169,12 @@ export interface CrewEngine {
   onCrewEvent(root: RootState, ev: CrewEvent): Promise<void>
   /** `crew_dispatch` tool: create a task and its worker session (developer worktree or researcher). */
   dispatch(sessionID: string, input: unknown): Promise<DispatchResult>
+  /** `crew_review` tool: start a review round for a building developer task. */
+  reviewHandler(sessionID: string, input: unknown): Promise<ReviewResult>
+  /** `crew_verdict` tool: reviewer (and QA) verdict, accepted only from the task's role session. */
+  verdictHandler(sessionID: string, input: unknown): Promise<ToolOutcome>
+  /** A session run ended: worker finish wake, auto re-review, no-verdict failure, stalls. */
+  onSessionEnd(root: RootState, sessionID: string, outcome: SessionOutcome): Promise<void>
   /** Send one synthetic wake-up message to the coordinator (retries once, logs failures). */
   wake(root: RootState, text: string): Promise<void>
   /** Flush queued coordinator wakes now (one root, or all); tests and shutdown. */
@@ -512,6 +540,337 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     await escalations.onEvent(root, ev)
   }
 
+  const refusedReview = (content: string): ReviewResult => ({ ok: false, status: "refused", content })
+
+  /**
+   * Shared review start (manual crew_review and automatic re-review after a
+   * fix round): verify the worktree is clean and has commits beyond the target,
+   * then move the task to reviewing, create the reviewer session in the
+   * worktree and prompt it. Nothing is mutated when a validation check fails.
+   */
+  async function startReviewFlow(root: RootState, task: CrewTask, focus?: string): Promise<ReviewResult> {
+    const wt = task.worktree
+    if (!wt) return refusedReview(`${task.id} has no worktree to review.`)
+    if (!task.workerSessionID) return refusedReview(`${task.id} has no worker session; it cannot be reviewed.`)
+
+    const statusRes = await deps.git(["status", "--porcelain"], wt.directory)
+    if (statusRes.code !== 0) {
+      const detail = oneLine((statusRes.stderr || statusRes.stdout || "git status failed").trim(), 200)
+      return refusedReview(`could not inspect the worktree for ${task.id}: ${detail}`)
+    }
+    const dirty = statusRes.stdout.trim().length > 0
+    const countRes = await deps.git(["rev-list", "--count", `${wt.target}..HEAD`], wt.directory)
+    if (countRes.code !== 0) {
+      const detail = oneLine((countRes.stderr || countRes.stdout || "git rev-list failed").trim(), 200)
+      return refusedReview(`could not count the commits for ${task.id}: ${detail}`)
+    }
+    const count = Number(countRes.stdout.trim())
+    if (!Number.isFinite(count)) return refusedReview(`could not read the commit count for ${task.id}.`)
+    const zeroCommits = count === 0
+    if (dirty || zeroCommits) {
+      const problems: string[] = []
+      if (dirty) problems.push("has uncommitted changes")
+      if (zeroCommits) problems.push(`has no commits on branch ${wt.branch} beyond ${wt.target}`)
+      const fix = `Crew: ${task.id} is not ready for review: the worktree ${problems.join(" and ")}. Commit your work on your branch, then finish.`
+      try {
+        await deps.sessions.prompt(task.workerSessionID, fix)
+      } catch (err) {
+        return refusedReview(`could not ask the worker for ${task.id} to commit: ${errText(err)}`)
+      }
+      return {
+        ok: true,
+        status: "waiting_for_worker",
+        taskID: task.id,
+        content: `${task.id} is not ready for review: the worktree ${problems.join(" and ")}. Asked the worker to commit its work on its branch and finish; call crew_review again when it reports done.`,
+      }
+    }
+
+    const config = await loadConfig(root)
+    const coordinator = await coordinatorModelOf(root)
+    const resolved = effectiveModels(root, config, coordinator).reviewer
+    let model: ModelRef | null = null
+    if (resolved.model) {
+      const catalog = await deps.models()
+      const check = validateModel(resolved.model, catalog)
+      if (!check.ok) {
+        return refusedReview(`cannot start a reviewer for ${task.id}: the reviewer model "${resolved.model}" is unavailable. ${check.error}`)
+      }
+      model = check.model
+    } else {
+      model = coordinator
+    }
+    const modelLabel = model ? formatModel(model) : "coordinator's model"
+
+    const label = `review-${task.id.toLowerCase()}`
+    const name = `@${label}`
+    const round = (task.review?.round ?? 0) + 1
+    const maxRounds = config.roles.reviewer.maxRounds
+    let reviewer: Awaited<ReturnType<CrewDeps["sessions"]["create"]>>
+    try {
+      reviewer = await deps.sessions.create({
+        title: name,
+        agent: config.roles.reviewer.agent,
+        ...(model ? { model: { ...model } } : {}),
+        location: { directory: wt.directory },
+        metadata: { crew: { rootID: root.rootID, taskID: task.id, role: "reviewer", parentID: root.rootID, label } },
+      })
+    } catch (err) {
+      return refusedReview(`could not create the reviewer session for ${task.id}: ${errText(err)}`)
+    }
+
+    const now = deps.now()
+    if (!beginReview(task, now)) {
+      return refusedReview(`${task.id} is in stage "${task.stage}": crew_review only accepts a task in building.`)
+    }
+    task.reviewerSessionID = reviewer.id
+    task.time.updatedAt = now
+    applyEvent(
+      root,
+      {
+        id: `review:${reviewer.id}`,
+        type: "session.created",
+        at: now,
+        data: {
+          sessionID: reviewer.id,
+          ...(reviewer.parentID ? { parentID: reviewer.parentID } : {}),
+          title: reviewer.title,
+          agent: reviewer.agent,
+          ...(reviewer.model ? { model: reviewer.model } : {}),
+          metadata: reviewer.metadata,
+        },
+      },
+      now,
+    )
+    const agent = root.agents.get(reviewer.id)
+    if (agent) agent.worktree = { name: wt.name, branch: wt.branch, directory: wt.directory }
+    applyTask(root, task)
+    appendFeed(root, {
+      at: now,
+      sessionID: reviewer.id,
+      agentName: name,
+      role: "reviewer",
+      kind: "status",
+      text: `Review round ${round} started for ${task.id}`,
+    })
+
+    const extra = [
+      "You are @crew-review for this task: load and follow `@crew-review` before starting.",
+      `Review the diff against the brief in this worktree (branch \`${wt.branch}\`). Start with \`git diff ${wt.target}...HEAD\`, then read the changed files and their tests. You are read-only: never edit files.`,
+      `This is review round ${round} of ${maxRounds}.`,
+      focus ? `Focus from the coordinator: ${focus}` : "",
+      `Finish by calling \`crew_verdict\` with {"taskID":"${task.id}","verdict":"pass"|"fail","notes":"actionable notes"}. Ending without a verdict counts as a failure; on fail the developer gets your notes as a fix request.`,
+    ]
+      .filter((line) => line.length > 0)
+      .join("\n")
+    const briefText = buildBrief(task, { branch: wt.branch, directory: wt.directory }, extra)
+    try {
+      await deps.sessions.prompt(reviewer.id, briefText)
+    } catch (err) {
+      failTask(task, `could not start the reviewer: ${errText(err)}`, now)
+      applyTask(root, task)
+      await roots.persist(root)
+      await roots.publish(root, false)
+      return refusedReview(`could not start the reviewer for ${task.id}: ${errText(err)}`)
+    }
+    await roots.persist(root)
+    await roots.publish(root, false)
+    return {
+      ok: true,
+      status: "reviewing",
+      taskID: task.id,
+      reviewID: reviewer.id,
+      content: `Review round ${round} started for ${task.id}: reviewer ${name} (session ${reviewer.id}, model ${modelLabel}) is reviewing in ${wt.directory}. Wait for its crew_verdict.`,
+    }
+  }
+
+  const reviewHandler: CrewEngine["reviewHandler"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return refusedReview("crew_review is the coordinator's tool: only the coordinator session can start a review.")
+    }
+    const taskID = str(input.taskID)
+    if (!taskID) return refusedReview("crew_review needs a taskID (e.g. T-1).")
+    const task = findTask(root.tasks, taskID)
+    if (!task) {
+      const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
+      return refusedReview(`unknown task "${taskID}"${known}.`)
+    }
+    if (task.role === "researcher") {
+      return refusedReview(`${task.id} is a researcher task: findings come back in the conversation and are not reviewed.`)
+    }
+    if (!task.worktree) return refusedReview(`${task.id} has no worktree to review.`)
+    if (task.stage !== "building") {
+      if (task.stage === "reviewing") return refusedReview(`${task.id} is already being reviewed — wait for the reviewer's crew_verdict.`)
+      if (task.stage === "review_passed") return refusedReview(`${task.id} already passed review — call crew_merge to merge it.`)
+      if (task.stage === "failed") {
+        return refusedReview(`${task.id} failed (${task.failure ?? "no detail"}); call crew_retry to start a new attempt, or crew_abandon it.`)
+      }
+      return refusedReview(`${task.id} is in stage "${task.stage}": crew_review only accepts a task in building.`)
+    }
+    const workerAgent = task.workerSessionID ? root.agents.get(task.workerSessionID) : undefined
+    if (workerAgent && ["thinking", "tool", "blocked", "waiting"].includes(workerAgent.state)) {
+      return refusedReview(`${task.id}'s worker is still working (${workerAgent.activity}). Wait for it to finish, then call crew_review.`)
+    }
+    return startReviewFlow(root, task, str(input.focus))
+  }
+
+  const verdictHandler: CrewEngine["verdictHandler"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const taskID = str(input.taskID)
+    if (!taskID) return { ok: false, content: "crew_verdict needs a taskID (e.g. T-1)." }
+    const verdictIn = str(input.verdict)
+    if (verdictIn !== "pass" && verdictIn !== "fail") {
+      return { ok: false, content: 'crew_verdict needs verdict "pass" or "fail".' }
+    }
+    const verdict: "pass" | "fail" = verdictIn
+    const notes = typeof input.notes === "string" ? input.notes.trim() : ""
+    const root = await roots.hydrate(sessionID)
+    const task = findTask(root.tasks, taskID)
+    if (!task) {
+      const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
+      return { ok: false, content: `unknown task "${taskID}"${known}.` }
+    }
+    if (sessionID !== task.reviewerSessionID) {
+      return {
+        ok: false,
+        content: `crew_verdict refused: session ${sessionID} is not the current reviewer for ${taskID}; only the task's reviewer session can record its verdict.`,
+      }
+    }
+    if (task.stage !== "reviewing" || !task.review || task.review.verdict !== "pending") {
+      if (task.review && task.review.verdict !== "pending") {
+        return { ok: false, content: `a verdict is already recorded for ${taskID} (${task.review.verdict}); only the first verdict counts.` }
+      }
+      return { ok: false, content: `${taskID} is not under review (stage ${task.stage}); no verdict recorded.` }
+    }
+
+    const config = await loadConfig(root)
+    const now = deps.now()
+    const outcome = recordVerdict(task, verdict, notes, now, config.roles.reviewer.maxRounds)
+    if (!outcome) return { ok: false, content: `${taskID} is not under review; no verdict recorded.` }
+    const round = task.review?.round ?? 1
+    const reviewerName = root.agents.get(sessionID)?.name ?? `@review-${taskID.toLowerCase()}`
+
+    if (outcome === "review_passed") {
+      applyTask(root, task)
+      appendFeed(root, { at: now, sessionID, agentName: reviewerName, role: "reviewer", kind: "gate", text: `Review passed for ${taskID} (round ${round})` })
+      await roots.persist(root)
+      await roots.publish(root, false)
+      wakes.queue(root.rootID, reviewPassed(task))
+      return {
+        ok: true,
+        content: `Review passed for ${taskID} (round ${round}). The coordinator has been told; call crew_merge to merge it.`,
+      }
+    }
+
+    if (outcome === "fix_requested") {
+      let promptError: string | null = null
+      if (!task.workerSessionID) promptError = "the task has no worker session"
+      else {
+        try {
+          await deps.sessions.prompt(task.workerSessionID, reviewFixPrompt(task, notes))
+        } catch (err) {
+          promptError = errText(err)
+        }
+      }
+      if (promptError) {
+        failTask(task, `could not send review notes to the developer: ${promptError}`, now)
+        applyTask(root, task)
+        appendFeed(root, { at: now, sessionID, agentName: reviewerName, role: "reviewer", kind: "gate", text: `${taskID} failed: could not send review notes` })
+        await roots.persist(root)
+        await roots.publish(root, false)
+        wakes.queue(root.rootID, reviewFailed(task, notes))
+        return {
+          ok: true,
+          content: `Changes requested for ${taskID}, but the developer could not be prompted (${promptError}); the task failed and the coordinator has been woken.`,
+        }
+      }
+      applyTask(root, task)
+      appendFeed(root, { at: now, sessionID, agentName: reviewerName, role: "reviewer", kind: "gate", text: `Changes requested for ${taskID} (round ${round})` })
+      await roots.persist(root)
+      await roots.publish(root, false)
+      return {
+        ok: true,
+        content: `Changes requested for ${taskID} (round ${round} of ${config.roles.reviewer.maxRounds}): notes sent to the developer to fix and commit; the reviewer is re-dispatched automatically when the worker finishes.`,
+      }
+    }
+
+    applyTask(root, task)
+    appendFeed(root, { at: now, sessionID, agentName: reviewerName, role: "reviewer", kind: "gate", text: `Review failed for ${taskID}: ${task.failure ?? "no pass"}` })
+    await roots.persist(root)
+    await roots.publish(root, false)
+    wakes.queue(root.rootID, reviewFailed(task, notes))
+    return { ok: true, content: `Review failed for ${taskID}: ${task.failure}. The coordinator has been woken with the notes.` }
+  }
+
+  const onSessionEnd: CrewEngine["onSessionEnd"] = async (root, sessionID, outcome) => {
+    const task = root.tasks.find((t) => t.workerSessionID === sessionID || t.reviewerSessionID === sessionID || t.qaSessionID === sessionID)
+    if (!task || isTerminal(task)) return
+    const isWorker = task.workerSessionID === sessionID
+    const isReviewer = task.reviewerSessionID === sessionID
+    const isQa = task.qaSessionID === sessionID
+    const actor = isWorker ? (task.role === "researcher" ? "researcher" : "developer") : isReviewer ? "reviewer" : "qa"
+    const now = deps.now()
+
+    if (outcome !== "succeeded") {
+      const active =
+        (isWorker && task.stage === "building") ||
+        (isReviewer && task.stage === "reviewing") ||
+        (isQa && (task.stage === "qa_running" || task.stage === "merging"))
+      if (!active || task.health === "stalled") return
+      task.health = "stalled"
+      task.stalledReason = `${actor} run ${outcome === "failed" ? "failed" : "was interrupted"}`
+      task.time.updatedAt = now
+      applyTask(root, task)
+      await roots.persist(root)
+      await roots.publish(root, false)
+      const detail = oneLine(root.agents.get(sessionID)?.activity ?? "", 120) || task.stalledReason
+      wakes.queue(
+        root.rootID,
+        `Crew: ${task.id}'s ${actor} run ended (${outcome}): ${detail}. The task is now stalled; call crew_retry with guidance to start a new attempt, or crew_abandon ${task.id} to stop.`,
+      )
+      return
+    }
+
+    if (isWorker) {
+      if (task.stage !== "building") return
+      const agentName = root.agents.get(sessionID)?.name
+      if (task.role === "researcher") {
+        wakes.queue(root.rootID, researcherFinishedWake(task, agentName))
+        return
+      }
+      const reReview = task.review?.verdict === "fail" || (task.review?.round ?? 0) > 0
+      if (reReview) {
+        // The fix round is done: start the next review round automatically.
+        const res = await startReviewFlow(root, task)
+        if (!res.ok) {
+          wakes.queue(root.rootID, `Crew: could not start the re-review for ${task.id}: ${oneLine(res.content, 240)} Call crew_review to start it when ready.`)
+        }
+        return
+      }
+      wakes.queue(root.rootID, workerFinishedWake(task, agentName))
+      return
+    }
+
+    if (isReviewer) {
+      if (task.stage !== "reviewing") return
+      if (task.review?.verdict && task.review.verdict !== "pending") return
+      failTask(task, "reviewer finished without a verdict", now)
+      applyTask(root, task)
+      appendFeed(root, {
+        at: now,
+        sessionID,
+        agentName: root.agents.get(sessionID)?.name ?? `@review-${task.id.toLowerCase()}`,
+        role: "reviewer",
+        kind: "gate",
+        text: `${task.id} failed: reviewer finished without a verdict`,
+      })
+      await roots.persist(root)
+      await roots.publish(root, false)
+      wakes.queue(root.rootID, reviewNoVerdict(task))
+    }
+  }
+
   const dispatch: CrewEngine["dispatch"] = async (sessionID, rawInput) => {
     const input = isObj(rawInput) ? rawInput : {}
     const root = await roots.hydrate(sessionID)
@@ -717,6 +1076,9 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     resolvePermission,
     onCrewEvent,
     dispatch,
+    reviewHandler,
+    verdictHandler,
+    onSessionEnd,
     wake,
     flushWakes: (rootID) => wakes.flush(rootID),
     dispose: () => wakes.dispose(),

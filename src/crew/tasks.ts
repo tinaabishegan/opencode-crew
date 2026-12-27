@@ -95,6 +95,53 @@ export function failTask(task: CrewTask, reason: string, now: number): void {
 }
 
 /**
+ * Move a developer task from `building` into a review round: stage becomes
+ * `reviewing` and the review record is reset to pending with the next round
+ * number (prior rounds are counted, not erased). No-op (false) outside building.
+ */
+export function beginReview(task: CrewTask, now: number): boolean {
+  if (task.stage !== "building") return false
+  task.stage = "reviewing"
+  task.review = { verdict: "pending", notes: "", round: (task.review?.round ?? 0) + 1 }
+  task.time.updatedAt = now
+  return true
+}
+
+export type VerdictOutcome = "review_passed" | "fix_requested" | "failed"
+
+/**
+ * Record a reviewer verdict while the task is `reviewing` (first verdict wins:
+ * any other stage is a no-op returning null). `pass` moves to `review_passed`.
+ * `fail` sends the task back to `building` for a fix round while
+ * `round < maxRounds`, and fails it at `round >= maxRounds` with
+ * "Review still failing after N rounds".
+ */
+export function recordVerdict(
+  task: CrewTask,
+  verdict: "pass" | "fail",
+  notes: string,
+  now: number,
+  maxRounds = 2,
+): VerdictOutcome | null {
+  if (task.stage !== "reviewing") return null
+  const round = task.review?.round ?? 1
+  task.review = { verdict, notes: String(notes ?? "").trim(), round }
+  task.time.updatedAt = now
+  if (verdict === "pass") {
+    task.stage = "review_passed"
+    return "review_passed"
+  }
+  const limit = Number.isFinite(maxRounds) && maxRounds >= 1 ? Math.floor(maxRounds) : 2
+  if (round < limit) {
+    task.stage = "building"
+    return "fix_requested"
+  }
+  task.stage = "failed"
+  task.failure = `Review still failing after ${round} round${round === 1 ? "" : "s"}`
+  return "failed"
+}
+
+/**
  * Start a new attempt after a failure or stall: stage back to building, health
  * ok, attempt + 1, review/merge/QA records and failure/stall markers cleared,
  * the prior failure pushed onto `attempts`. No-op (returns false) for done,

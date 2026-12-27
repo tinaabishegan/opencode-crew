@@ -54,6 +54,9 @@ export function engineHandlers(engine: CrewEngine): ObserveHandlers {
     onAskReplied: (root, ev) => {
       void engine.onAskReplied(root, ev).catch(warn("onAskReplied"))
     },
+    onSessionEnd: (root, sessionID, outcome) => {
+      void engine.onSessionEnd(root, sessionID, outcome).catch(warn("onSessionEnd"))
+    },
   }
 }
 

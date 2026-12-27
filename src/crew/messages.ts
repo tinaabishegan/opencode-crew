@@ -1,3 +1,4 @@
+import { oneLine } from "./describe.ts"
 import type { CrewDeps } from "./deps.ts"
 import type { CrewTask } from "./types.ts"
 
@@ -39,6 +40,40 @@ export function workerFinishedWake(task: CrewTask, agentName?: string): string {
   const who = typeof agentName === "string" && agentName.trim().length > 0 ? agentName.trim() : `the worker for ${task.id}`
   const branch = task.worktree?.branch ? ` (branch ${task.worktree.branch})` : ""
   return `Crew: ${who} finished ${task.id}${branch}. Call crew_review to start review.`
+}
+
+/** Wake line for a researcher that finished its read-only task. */
+export function researcherFinishedWake(task: CrewTask, agentName?: string): string {
+  const who = typeof agentName === "string" && agentName.trim().length > 0 ? agentName.trim() : `the researcher for ${task.id}`
+  return `Crew: ${who} finished ${task.id} (researcher). Its findings are in its report; no review is needed.`
+}
+
+/** Wake line for a reviewer pass (spec §8.7): stage is review_passed. */
+export function reviewPassed(task: CrewTask): string {
+  const round = task.review?.round ?? 1
+  const notes = typeof task.review?.notes === "string" ? oneLine(task.review.notes, 300) : ""
+  const branch = task.worktree?.branch ? `, branch ${task.worktree.branch}` : ""
+  return `Crew: review passed for ${task.id} (round ${round}${branch})${notes ? `: ${notes}` : ""}. Call crew_merge to merge ${task.id}.`
+}
+
+/** Wake line for a review that failed (max rounds): includes notes and the retry/abandon options. */
+export function reviewFailed(task: CrewTask, notes?: string): string {
+  const reason = task.failure ?? "review did not pass"
+  const raw = typeof notes === "string" && notes.trim().length > 0 ? notes : task.review?.notes ?? ""
+  const clean = raw.trim().length > 0 ? oneLine(raw, 300) : ""
+  return `Crew: review failed for ${task.id} — ${reason}.${clean ? ` Reviewer notes: ${clean}.` : ""} Call crew_retry with guidance to start a new attempt, or crew_abandon ${task.id} to stop.`
+}
+
+/** Wake line for a reviewer that ended without calling crew_verdict (treated as failure). */
+export function reviewNoVerdict(task: CrewTask): string {
+  return `Crew: the reviewer for ${task.id} finished without a verdict, so the task failed. Call crew_retry with guidance to try again, or crew_abandon ${task.id} to stop.`
+}
+
+/** Prompt sent to the developer when a review round requested changes. */
+export function reviewFixPrompt(task: CrewTask, notes: string): string {
+  const round = task.review?.round ?? 1
+  const body = notes.trim().length > 0 ? notes.trim() : "(the reviewer left no notes)"
+  return `Crew: review round ${round} for ${task.id} requested changes. Address these notes, commit your work on your branch, then finish:\n${body}`
 }
 
 export interface WakeQueue {
