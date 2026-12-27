@@ -48,6 +48,35 @@ export function unseenWhileScrolled(state: FeedScrollState, snap: Pick<CrewSnaps
   return n
 }
 
+/** A toast the window should show for a feed entry (gate transitions and worker failures). */
+export interface FeedToast {
+  title: string
+  description: string
+  tone: "success" | "error"
+}
+
+/**
+ * Gate transitions ("review passed", "merged", "QA passed", "QA failed") and
+ * worker failures ("Failed: ...") deserve a toast; ordinary feed chatter does not.
+ */
+export function feedToast(entry: FeedEntry): FeedToast | null {
+  const text = typeof entry.text === "string" ? entry.text.trim() : ""
+  if (!text) return null
+  const lower = text.toLowerCase()
+  if (entry.kind === "gate") {
+    if (lower.includes("review passed")) return { title: "Review passed", description: text, tone: "success" }
+    if (lower.includes("qa passed")) return { title: "QA passed", description: text, tone: "success" }
+    if (lower.includes("qa failed")) return { title: "QA failed", description: text, tone: "error" }
+    if (lower.includes("worker failed")) return { title: "Worker failed", description: text, tone: "error" }
+    if (/\bmerged\b/.test(lower)) return { title: "Merged", description: text, tone: "success" }
+    return null
+  }
+  if (entry.kind === "status" && /^failed\b/i.test(text)) {
+    return { title: "Worker failed", description: text, tone: "error" }
+  }
+  return null
+}
+
 /** Short relative time for feed rows, e.g. "just now", "12s ago", "3m ago", "2h ago", "3d ago". */
 export function formatAgo(at: number, now: number): string {
   const d = Math.max(0, now - at)

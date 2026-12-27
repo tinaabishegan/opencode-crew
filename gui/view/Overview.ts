@@ -391,7 +391,9 @@ function renderPlaceholder(view: View, p: OverviewProps): UiNode {
     ])
   }
   return ui.col({ key: "crew-loading", pad: 10, gap: 4 }, [
-    ui.shimmer("Loading crew…", { size: 12 }),
+    p.reducedMotion
+      ? ui.text("Loading crew…", { size: 12, weight: "medium", color: "text-weak" })
+      : ui.shimmer("Loading crew…", { size: 12 }),
     ui.text("Reading the agent tree for this session.", { size: 11, color: "text-weaker" }),
   ])
 }

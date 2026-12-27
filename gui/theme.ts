@@ -1,4 +1,5 @@
 import type { AgentState, ModelRef, Role as CrewRole, WaitingOn } from "./lib/types.ts"
+import type { FeedToast } from "./lib/feed.ts"
 
 /**
  * Colour and glyph vocabulary for the Crew panel. Everything resolves through
@@ -87,4 +88,14 @@ export function modelShort(model?: ModelRef | null): string {
 
 export function tooltipText(...lines: Array<string | undefined | null | false>): string {
   return lines.filter((l): l is string => typeof l === "string" && l.length > 0).join("\n")
+}
+
+/** Titlebar pill icon: the crew worktree glyph; the label itself carries the counts. */
+export function pillIcon(): IconName {
+  return "outline-worktree"
+}
+
+/** Host toast variant for a feed toast tone. */
+export function toastVariant(tone: FeedToast["tone"]): ToastVariant {
+  return tone === "error" ? "error" : "success"
 }

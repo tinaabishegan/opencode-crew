@@ -10,7 +10,9 @@ import {
   type UiState,
 } from "./lib/store.ts"
 import type { ActInput, ActResult, AgentSegment, CrewSnapshot } from "./lib/types.ts"
-import { unseenWhileScrolled } from "./lib/feed.ts"
+import { feedToast, unseenWhileScrolled } from "./lib/feed.ts"
+import { pillLabel, shouldNotify, tabTitle } from "./lib/selectors.ts"
+import { pillIcon, toastVariant } from "./theme.ts"
 import { renderOverview } from "./view/Overview.ts"
 import type { TimelineHover } from "./view/Timeline.ts"
 
@@ -23,6 +25,16 @@ import type { TimelineHover } from "./view/Timeline.ts"
  */
 
 const REFETCH_COALESCE_MS = 250
+/** At most one desktop notification per window of this length, even during a burst of new needs. */
+const NOTIFY_COALESCE_MS = 15_000
+/** Gate/failure toasts dismiss themselves after this long (the host does not always time out window-half toasts). */
+const TOAST_AUTO_DISMISS_MS = 6_000
+
+interface RootWatch {
+  needIds: Set<string>
+  needCount: number
+  feedIds: Set<string>
+}
 
 interface PanelState {
   ui: UiState
@@ -49,8 +61,38 @@ export default plugin.defineWindow((ctx) => {
   const Tabs = ctx.GetService("Tabs")
   const Store = ctx.GetService("Store")
   const System = ctx.GetService("System")
+  const App = ctx.GetService("App")
+  const Notifications = ctx.GetService("Notifications")
+  const Toast = ctx.GetService("Toast")
+  const Sessions = ctx.GetService("Sessions")
   const changed = ctx.CreateSignal<[]>()
   const panels = new Map<string, PanelState>()
+  // Per-root memory for change detection: new needs -> notification/announce,
+  // new feed entries -> gate/failure toasts, needs totals -> dock badge.
+  const rootWatches = new Map<string, RootWatch>()
+  let lastNotifyAt = 0
+  let notifyTimer: number | null = null
+  let pendingNotify: { rootID: string; latestID: string; body: string; count: number } | null = null
+  let lastBadge = 0
+  const toastTimers = new Set<number>()
+
+  /** Show a toast and take responsibility for dismissing it after a few seconds. */
+  const showToast = (spec: ToastSpec): void => {
+    try {
+      const handle = Toast.Show(spec)
+      const timer = setTimeout(() => {
+        toastTimers.delete(timer)
+        try {
+          handle.Dismiss()
+        } catch {
+          /* already closed */
+        }
+      }, TOAST_AUTO_DISMISS_MS)
+      toastTimers.add(timer)
+    } catch {
+      /* toasts unavailable */
+    }
+  }
   const uiStore = Store.SessionValue<PersistedUi>("crew.ui", DEFAULT_PERSISTED_UI)
   const searchEditor = ctx.CreateEditor("")
 
@@ -118,6 +160,148 @@ export default plugin.defineWindow((ctx) => {
     return text.length > 0 ? text.slice(0, 240) : `RPC failed (${res.status})`
   }
 
+  /** Latest known snapshot for a session: its own panel state, or one that contains it (root or agent). */
+  const snapshotFor = (sessionId: string): CrewSnapshot | null => {
+    const direct = panels.get(sessionId)?.ui.snapshot
+    if (direct) return direct
+    for (const st of panels.values()) {
+      const s = st.ui.snapshot
+      if (!s) continue
+      if (s.rootID === sessionId) return s
+      if (s.agents.some((a) => a.sessionID === sessionId)) return s
+    }
+    return null
+  }
+
+  /** The routed session's snapshot; lazily asks the server once even while the Crew panel is closed. */
+  const routedSnapshot = (): CrewSnapshot | null => {
+    const routed = Sessions.Routed()
+    if (!routed) return null
+    const snap = snapshotFor(routed.id)
+    if (snap) return snap
+    const target = stateFor(routed.id)
+    if (!target.fetched && !target.inFlight) void fetchSnapshot(routed.id)
+    return null
+  }
+
+  /** Human-facing needs summed over the unique roots this window knows about (never double-counted). */
+  const aggregateNeeds = (): number => {
+    const seen = new Set<string>()
+    let n = 0
+    for (const st of panels.values()) {
+      const s = st.ui.snapshot
+      if (!s || seen.has(s.rootID)) continue
+      seen.add(s.rootID)
+      n += s.needs.length
+    }
+    return n
+  }
+
+  const syncBadge = (): void => {
+    const total = aggregateNeeds()
+    if (total === lastBadge) return
+    lastBadge = total
+    try {
+      App.SetBadge(total > 0 ? total : undefined)
+    } catch {
+      /* badge unsupported on this platform */
+    }
+  }
+
+  /** Send the pending desktop notification now, or once the 15 s coalescing window allows it. */
+  const pumpNotifications = (): void => {
+    if (notifyTimer !== null) return
+    const now = Date.now()
+    const wait = lastNotifyAt > 0 ? NOTIFY_COALESCE_MS - (now - lastNotifyAt) : 0
+    if (wait > 0) {
+      notifyTimer = setTimeout(() => {
+        notifyTimer = null
+        pumpNotifications()
+      }, wait)
+      return
+    }
+    const pending = pendingNotify
+    if (!pending) return
+    pendingNotify = null
+    lastNotifyAt = now
+    try {
+      Notifications.Notify({
+        id: `crew-need-${pending.rootID}-${pending.latestID}`,
+        title: pending.count > 1 ? `Crew: ${pending.count} items need you` : "Crew needs you",
+        body: pending.body,
+        sessionId: pending.rootID,
+        sound: true,
+      })
+    } catch {
+      /* notifications unavailable */
+    }
+  }
+
+  /**
+   * React to a freshly fetched snapshot: toast gate transitions and worker
+   * failures that were not in the previous snapshot, notify (coalesced) when a
+   * new need appears, announce routed needs-count changes, and keep the dock
+   * badge in step. The first snapshot of a root only seeds the baseline.
+   */
+  const observeSnapshot = (snap: CrewSnapshot): void => {
+    const rootID = snap.rootID
+    const prev = rootWatches.get(rootID)
+    if (!prev) {
+      rootWatches.set(rootID, {
+        needIds: new Set(snap.needs.map((n) => n.id)),
+        needCount: snap.needs.length,
+        feedIds: new Set(snap.feed.map((f) => f.id)),
+      })
+      syncBadge()
+      return
+    }
+
+    const prevNeedIds = prev.needIds
+    const added = snap.needs.filter((n) => !prevNeedIds.has(n.id))
+    prev.needIds = new Set(snap.needs.map((n) => n.id))
+    const prevCount = prev.needCount
+    prev.needCount = snap.needs.length
+
+    const freshFeed = snap.feed.filter((f) => !prev.feedIds.has(f.id))
+    prev.feedIds = new Set(snap.feed.map((f) => f.id))
+    // Oldest first, so if several land in one snapshot the newest toast is the one left on top.
+    for (let i = freshFeed.length - 1; i >= 0; i--) {
+      const toast = feedToast(freshFeed[i])
+      if (!toast) continue
+      showToast({
+        title: toast.title,
+        description: toast.description,
+        variant: toastVariant(toast.tone),
+        icon: toast.tone === "error" ? "circle-x" : "circle-check",
+      })
+    }
+
+    if (added.length > 0) {
+      const newest = [...added].sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))[0]
+      pendingNotify = {
+        rootID,
+        latestID: newest.id,
+        body: `${newest.agentName}: ${newest.title}`,
+        count: (pendingNotify?.count ?? 0) + added.length,
+      }
+      pumpNotifications()
+    }
+
+    if (prevCount !== snap.needs.length) {
+      const routed = Sessions.Routed()
+      const rs = routed ? snapshotFor(routed.id) : null
+      if (rs && rs.rootID === rootID) {
+        const n = snap.needs.length
+        try {
+          App.Announce(n > 0 ? `Crew: ${n} ${n === 1 ? "item needs" : "items need"} you` : "Crew: nothing needs you")
+        } catch {
+          /* announcements unavailable */
+        }
+      }
+    }
+    syncBadge()
+  }
+
   const fetchSnapshot = async (sessionId: string): Promise<void> => {
     const st = stateFor(sessionId)
     if (st.inFlight) {
@@ -131,6 +315,7 @@ export default plugin.defineWindow((ctx) => {
       if (res.ok && snap && typeof snap === "object" && typeof snap.rootID === "string") {
         st.ui = reduceUi(st.ui, { type: "snapshot", snap })
         st.error = null
+        observeSnapshot(snap)
       } else {
         st.error = res.ok ? "crew.snapshot returned no snapshot" : rpcError(res)
       }
@@ -234,6 +419,11 @@ export default plugin.defineWindow((ctx) => {
     description: "Crew Mission Control",
     icon: "outline-worktree",
     width: 380,
+    // The tab shows how many human-facing items wait for the user: "Crew (2)".
+    tabTitle: (sessionId: string) => {
+      const snap = snapshotFor(sessionId)
+      return snap ? tabTitle(snap) : "Crew"
+    },
     render: (view, props) => {
       const sessionId = props.sessionId
       if (!sessionId) return ui.text("No session selected", { pad: 10, color: "text-weak", size: 12 })
@@ -347,6 +537,26 @@ export default plugin.defineWindow((ctx) => {
     },
   })
 
+  // Titlebar pill: "● 3 ⚠ 1" for the routed session's crew (hidden when idle),
+  // clicking it toggles the Mission Control panel.
+  ctx.AddTitlebarItem({
+    id: "crew-pill",
+    show: () => {
+      const snap = routedSnapshot()
+      if (!snap) return null
+      const label = pillLabel(snap)
+      if (!label) return null
+      return {
+        label,
+        title: `Crew · ${snap.title}: ${label}`,
+        icon: pillIcon(),
+      }
+    },
+    run: () => {
+      Layout.TogglePanel("mission")
+    },
+  })
+
   ctx.AddCommand({
     id: "mission",
     title: "Crew: Toggle Mission Control",
@@ -361,10 +571,17 @@ export default plugin.defineWindow((ctx) => {
     eventConn.Disconnect()
     searchConn.Disconnect()
     searchKeyConn.Disconnect()
+    if (notifyTimer !== null) {
+      clearTimeout(notifyTimer)
+      notifyTimer = null
+    }
+    for (const timer of toastTimers) clearTimeout(timer)
+    toastTimers.clear()
     for (const st of panels.values()) {
       if (st.refetchTimer !== null) clearTimeout(st.refetchTimer)
       if (st.ticker !== null) clearInterval(st.ticker)
     }
     panels.clear()
+    rootWatches.clear()
   })
 })

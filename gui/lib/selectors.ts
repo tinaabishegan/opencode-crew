@@ -95,6 +95,37 @@ export function summary(snap: CrewSnapshot): { working: number; done: number; ne
   return { working: snap.totals.working, done: snap.totals.done, needs: snap.needs.length }
 }
 
+/** Titlebar pill label: working and human-facing needs counts, or null when there is nothing to report. */
+export function pillLabel(snap: CrewSnapshot): string | null {
+  const working = Math.max(0, Math.floor(Number(snap.totals.working) || 0))
+  const needs = snap.needs.length
+  if (working <= 0 && needs <= 0) return null
+  const parts: string[] = []
+  if (working > 0) parts.push(`● ${working}`)
+  if (needs > 0) parts.push(`⚠ ${needs}`)
+  return parts.join(" ")
+}
+
+/** Panel tab title: "Crew", or "Crew (N)" when N human-facing needs are waiting. */
+export function tabTitle(snap: CrewSnapshot): string {
+  const needs = snap.needs.length
+  return needs > 0 ? `Crew (${needs})` : "Crew"
+}
+
+/** True when a need id in `nextNeeds` was not present in `prevNeeds` (a new item needs you). */
+export function shouldNotify(
+  prevNeeds: ReadonlyArray<{ id: string }>,
+  nextNeeds: ReadonlyArray<{ id: string }>,
+): boolean {
+  if (nextNeeds.length === 0) return false
+  const before = new Set<string>()
+  for (const n of prevNeeds) before.add(n.id)
+  for (const n of nextNeeds) {
+    if (!before.has(n.id)) return true
+  }
+  return false
+}
+
 export type AgentFilter = "all" | "working" | "needs" | "done"
 
 function matchesFilter(agent: AgentNode, filter: AgentFilter): boolean {
