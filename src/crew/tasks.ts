@@ -179,10 +179,24 @@ export function markMerged(task: CrewTask, commit: string, now: number): void {
 }
 
 /**
+ * Terminal abandon: any non-terminal task becomes `abandoned`, its stall
+ * marker is cleared and `updatedAt` bumped. No-op (returns false) for done and
+ * already-abandoned tasks.
+ */
+export function abandonTask(task: CrewTask, now: number): boolean {
+  if (isTerminal(task)) return false
+  task.stage = "abandoned"
+  task.health = "ok"
+  task.stalledReason = undefined
+  task.time.updatedAt = now
+  return true
+}
+
+/**
  * Start a new attempt after a failure or stall: stage back to building, health
- * ok, attempt + 1, review/merge/QA records and failure/stall markers cleared,
- * the prior failure pushed onto `attempts`. No-op (returns false) for done,
- * abandoned and healthy active tasks.
+ * ok, attempt + 1, review/merge/QA records, stale role session ids and
+ * failure/stall markers cleared, the prior failure pushed onto `attempts`.
+ * No-op (returns false) for done, abandoned and healthy active tasks.
  */
 export function retryTask(task: CrewTask, now: number): boolean {
   if (isTerminal(task)) return false
@@ -197,6 +211,9 @@ export function retryTask(task: CrewTask, now: number): boolean {
   task.review = undefined
   task.merge = undefined
   task.qa = undefined
+  task.workerSessionID = undefined
+  task.reviewerSessionID = undefined
+  task.qaSessionID = undefined
   task.time.updatedAt = now
   return true
 }

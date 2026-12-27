@@ -20,6 +20,7 @@ import { formatModel, resolveModel, validateModel } from "./models.ts"
 import { buildBrief } from "./prompts.ts"
 import { addAsk, appendFeed, applyEvent, applyTask, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
 import {
+  abandonTask,
   activeDeveloperTasks,
   beginReview,
   canMerge,
@@ -32,6 +33,7 @@ import {
   normalizeClaim,
   overlappingTask,
   recordVerdict,
+  retryTask,
 } from "./tasks.ts"
 import {
   createTaskWorktree,
@@ -176,6 +178,23 @@ export interface MergeResult {
   data?: MergeData
 }
 
+export interface RetryData {
+  taskID: string
+  attempt: number
+  sessionID: string
+  role: DispatchRole
+  label: string
+  branch?: string
+  directory?: string
+  model?: string
+}
+
+export interface RetryResult {
+  ok: boolean
+  content: string
+  data?: RetryData
+}
+
 export interface CrewEngine {
   /** Set an agent's agent-written presence headline (`crew_update`). */
   presence(root: RootState, sessionID: string, note: string, now: number): Promise<boolean>
@@ -215,6 +234,10 @@ export interface CrewEngine {
   verdictHandler(sessionID: string, input: unknown): Promise<ToolOutcome>
   /** `crew_merge` tool: gate on review_passed, merge into the target, remove the worktree and start QA. */
   mergeHandler(sessionID: string, input: unknown): Promise<MergeResult>
+  /** `crew_retry` tool: start a new attempt for a failed or stalled task (fresh worktree, branch and worker session). */
+  retryHandler(sessionID: string, input: unknown): Promise<RetryResult>
+  /** `crew_abandon` tool: terminal stop for any non-terminal task. */
+  abandonHandler(sessionID: string, input: unknown): Promise<ToolOutcome>
   /** A session run ended: worker finish wake, auto re-review, no-verdict failure, stalls. */
   onSessionEnd(root: RootState, sessionID: string, outcome: SessionOutcome): Promise<void>
   /** Send one synthetic wake-up message to the coordinator (retries once, logs failures). */
@@ -1169,6 +1192,300 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     }
   }
 
+  /** Session ids recorded on a task (worker, reviewer, QA), deduped, in that order. */
+  function taskSessionIDs(task: CrewTask): string[] {
+    return [
+      ...new Set(
+        [task.workerSessionID, task.reviewerSessionID, task.qaSessionID].filter(
+          (sid): sid is string => typeof sid === "string" && sid.length > 0,
+        ),
+      ),
+    ]
+  }
+
+  /** Brief for a retried attempt: the original brief + the prior failure detail + coordinator notes. */
+  function buildRetryBrief(brief: string, failure: string, notes: string): string {
+    const parts = [brief.trim(), "", "## Previous attempt failed", failure.trim()]
+    if (notes.length > 0) parts.push("", "## Guidance from the coordinator for this attempt", notes)
+    return parts.join("\n")
+  }
+
+  const retryHandler: CrewEngine["retryHandler"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return { ok: false, content: "crew_retry is the coordinator's tool: only the coordinator session can retry a task." }
+    }
+    const taskID = str(input.taskID)
+    if (!taskID) return { ok: false, content: "crew_retry needs a taskID (e.g. T-1)." }
+    const task = findTask(root.tasks, taskID)
+    if (!task) {
+      const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
+      return { ok: false, content: `unknown task "${taskID}"${known}.` }
+    }
+    if (isTerminal(task)) {
+      const why = task.stage === "done" ? "is done and cannot be retried" : "was abandoned and cannot be retried"
+      return { ok: false, content: `${task.id} ${why}: done and abandoned tasks are terminal, so nothing changed.` }
+    }
+    if (task.stage !== "failed" && task.health !== "stalled") {
+      return {
+        ok: false,
+        content: `${task.id} is in stage "${task.stage}" (health ${task.health}) and has not failed or stalled, so there is nothing to retry; nothing changed.`,
+      }
+    }
+    const notes = typeof input.notes === "string" ? input.notes.trim() : ""
+    const role: DispatchRole = task.role === "researcher" ? "researcher" : "developer"
+    const slug = slugify(task.title)
+    const name = `@${slug}`
+
+    const config = await loadConfig(root)
+    const coordinator = await coordinatorModelOf(root)
+    const resolved = effectiveModels(root, config, coordinator)[role]
+    let model: ModelRef | null = null
+    if (resolved.model) {
+      const catalog = await deps.models()
+      const check = validateModel(resolved.model, catalog)
+      if (!check.ok) {
+        return {
+          ok: false,
+          content: `cannot retry ${task.id}: the ${role} model "${resolved.model}" is unavailable. ${check.error} Nothing changed.`,
+        }
+      }
+      model = check.model
+    } else {
+      model = coordinator
+    }
+    const modelLabel = model ? formatModel(model) : "coordinator's model"
+
+    const rootRec = await deps.sessions.get(root.rootID)
+    const projectID = rootRec?.projectID ?? deps.projectID ?? ""
+
+    // Resolve everything fallible before touching the old attempt.
+    let target = ""
+    if (role === "developer") {
+      const configured = typeof config.merge.target === "string" ? config.merge.target.trim() : ""
+      target = configured || (await currentBranch(deps, root.directory)) || task.worktree?.target || ""
+      if (!target) {
+        return {
+          ok: false,
+          content: `cannot retry ${task.id}: could not determine the branch target for a fresh worktree (set merge.target in .opencode/crew.json). Nothing changed.`,
+        }
+      }
+      if (!projectID) {
+        return { ok: false, content: `cannot retry ${task.id}: the coordinator session has no project id for a worktree. Nothing changed.` }
+      }
+    }
+
+    // Stop the old attempt's sessions (best effort).
+    for (const sid of taskSessionIDs(task)) {
+      try {
+        await deps.sessions.interrupt(sid)
+      } catch (err) {
+        deps.log.warn(`retry: interrupt ${sid} failed: ${errText(err)}`)
+      }
+    }
+
+    // Fresh worktree + branch from the current target; the old branch is deleted
+    // first so the same branch name can be reused (best effort).
+    let worktree: TaskWorktree | undefined
+    if (role === "developer") {
+      const old = task.worktree
+      if (old) {
+        await removeTaskWorktree(deps, old, projectID)
+        if (old.branch) {
+          try {
+            const del = await deps.git(["branch", "-D", old.branch], root.directory)
+            if (del.code !== 0) {
+              deps.log.warn(`retry: could not delete old branch ${old.branch}: ${oneLine((del.stderr || del.stdout || "git branch -D failed").trim(), 200)}`)
+            }
+          } catch (err) {
+            deps.log.warn(`retry: could not delete old branch ${old.branch}: ${errText(err)}`)
+          }
+        }
+      }
+      try {
+        worktree = await createTaskWorktree(deps, {
+          sourceDirectory: root.directory,
+          projectID,
+          branchPrefix: config.worktrees.branchPrefix,
+          taskID: task.id,
+          slug,
+          target,
+        })
+      } catch (err) {
+        return {
+          ok: false,
+          content: `could not create a fresh worktree for ${task.id}: ${errText(err)}. The task was not changed (still ${task.stage === "failed" ? "failed" : "stalled"}).`,
+        }
+      }
+    }
+
+    const permissions = role === "developer" && worktree ? developerSessionPermissions() : undefined
+    let session: Awaited<ReturnType<CrewDeps["sessions"]["create"]>>
+    try {
+      session = await deps.sessions.create({
+        title: name,
+        agent: role === "developer" ? config.roles.developer.agent : config.roles.researcher.agent,
+        ...(model ? { model: { ...model } } : {}),
+        location: { directory: worktree ? worktree.directory : root.directory },
+        metadata: { crew: { rootID: root.rootID, taskID: task.id, role, parentID: root.rootID, label: slug } },
+        ...(permissions ? { permissions } : {}),
+      })
+    } catch (err) {
+      if (worktree) await removeTaskWorktree(deps, worktree, projectID)
+      return { ok: false, content: `could not create the ${role} session for ${task.id}: ${errText(err)}. The task was not changed.` }
+    }
+
+    const priorFailure = task.failure ?? task.stalledReason ?? "the previous attempt did not finish"
+    const nextBrief = buildRetryBrief(task.brief, priorFailure, notes)
+    const attemptNo = task.attempt + 1
+    const extra =
+      role === "developer"
+        ? `You are @crew-develop: load and follow \`@crew-develop\` before starting. This is attempt ${attemptNo} of ${task.id} in a fresh worktree on branch \`${worktree!.branch}\`: the previous attempt failed and its detail is in the brief above. Work only in this worktree, commit your work on the branch, leave the worktree clean, never \`git push\`, and report what changed, what you ran and what is left when done.`
+        : `You are @crew-research: load and follow \`@crew-research\` before starting. This is attempt ${attemptNo} of ${task.id}: read-only investigation in the project checkout at \`${root.directory}\`. Do not edit files, create branches or commit. Return findings with file:line citations, confidence and open questions.`
+    const briefText = buildBrief({ ...task, brief: nextBrief }, worktree ? { branch: worktree.branch, directory: worktree.directory } : null, extra)
+    try {
+      await deps.sessions.prompt(session.id, briefText)
+    } catch (err) {
+      if (worktree) await removeTaskWorktree(deps, worktree, projectID)
+      return { ok: false, content: `could not start the retried ${role} for ${task.id}: ${errText(err)}. The task was not changed.` }
+    }
+
+    const now = deps.now()
+    if (!retryTask(task, now)) {
+      if (worktree) await removeTaskWorktree(deps, worktree, projectID)
+      return { ok: false, content: `${task.id} changed state while retrying (stage ${task.stage}); nothing was changed.` }
+    }
+    task.brief = nextBrief
+    task.workerSessionID = session.id
+    task.worktree = worktree ? { ...worktree } : undefined
+    if (model) task.model = { ...model }
+    else task.model = undefined
+
+    applyEvent(
+      root,
+      {
+        id: `retry:${session.id}`,
+        type: "session.created",
+        at: now,
+        data: {
+          sessionID: session.id,
+          ...(session.parentID ? { parentID: session.parentID } : {}),
+          title: session.title,
+          agent: session.agent,
+          ...(session.model ? { model: session.model } : {}),
+          metadata: session.metadata,
+        },
+      },
+      now,
+    )
+    const worker = root.agents.get(session.id)
+    if (worker && worktree) worker.worktree = { name: worktree.name, branch: worktree.branch, directory: worktree.directory }
+    applyTask(root, task)
+    appendFeed(root, {
+      at: now,
+      sessionID: session.id,
+      agentName: name,
+      role,
+      kind: "status",
+      text: `Retry attempt ${task.attempt} started for ${task.id}: ${name}`,
+    })
+    await roots.persist(root)
+    await roots.publish(root, false)
+
+    if (worktree) {
+      wakes.queue(
+        root.rootID,
+        `Crew: ${task.id} is on attempt ${task.attempt} — ${name} was re-dispatched to a fresh worktree on branch ${worktree.branch} (session ${session.id}, model ${modelLabel}). Wait for the worker to finish, then call crew_review.`,
+      )
+      return {
+        ok: true,
+        content: `Retrying ${task.id}: attempt ${task.attempt} started — ${name} (session ${session.id}, model ${modelLabel}) in fresh worktree ${worktree.directory} on branch ${worktree.branch}. It has the previous failure and your notes in its brief. Call crew_review when it reports done.`,
+        data: {
+          taskID: task.id,
+          attempt: task.attempt,
+          sessionID: session.id,
+          role,
+          label: slug,
+          branch: worktree.branch,
+          directory: worktree.directory,
+          model: model ? formatModel(model) : modelLabel,
+        },
+      }
+    }
+    wakes.queue(
+      root.rootID,
+      `Crew: ${task.id} is on attempt ${task.attempt} — ${name} (researcher, session ${session.id}, model ${modelLabel}) was re-dispatched in ${root.directory}. Wait for the findings; no review is needed for a researcher.`,
+    )
+    return {
+      ok: true,
+      content: `Retrying ${task.id}: attempt ${task.attempt} started — researcher ${name} (session ${session.id}, model ${modelLabel}) in ${root.directory}. It has the previous failure and your notes in its brief.`,
+      data: {
+        taskID: task.id,
+        attempt: task.attempt,
+        sessionID: session.id,
+        role,
+        label: slug,
+        directory: root.directory,
+        model: model ? formatModel(model) : modelLabel,
+      },
+    }
+  }
+
+  const abandonHandler: CrewEngine["abandonHandler"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return { ok: false, content: "crew_abandon is the coordinator's tool: only the coordinator session can abandon a task." }
+    }
+    const taskID = str(input.taskID)
+    if (!taskID) return { ok: false, content: "crew_abandon needs a taskID (e.g. T-1)." }
+    const task = findTask(root.tasks, taskID)
+    if (!task) {
+      const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
+      return { ok: false, content: `unknown task "${taskID}"${known}.` }
+    }
+    if (task.stage === "done") {
+      return { ok: false, content: `${task.id} is done and cannot be abandoned; done and abandoned tasks are terminal. Nothing changed.` }
+    }
+    if (task.stage === "abandoned") {
+      return { ok: false, content: `${task.id} is already abandoned; nothing changed.` }
+    }
+    const reason = typeof input.reason === "string" ? input.reason.trim() : ""
+    const rootRec = await deps.sessions.get(root.rootID)
+    const projectID = rootRec?.projectID ?? deps.projectID ?? ""
+
+    const ids = taskSessionIDs(task)
+    for (const sid of ids) {
+      try {
+        await deps.sessions.interrupt(sid)
+      } catch (err) {
+        deps.log.warn(`abandon: interrupt ${sid} failed: ${errText(err)}`)
+      }
+    }
+    const wt = task.worktree
+    if (wt) await removeTaskWorktree(deps, wt, projectID)
+
+    const now = deps.now()
+    if (!abandonTask(task, now)) {
+      return { ok: false, content: `${task.id} is already ${task.stage}; nothing changed.` }
+    }
+    applyTask(root, task)
+    appendFeed(root, {
+      at: now,
+      agentName: "coordinator",
+      role: "coordinator",
+      kind: "gate",
+      text: `Abandoned ${task.id}${reason ? `: ${oneLine(reason, 160)}` : ""}`,
+    })
+    await roots.persist(root)
+    await roots.publish(root, false)
+    return {
+      ok: true,
+      content: `Abandoned ${task.id} (${task.title})${reason ? `: ${oneLine(reason, 160)}` : ""}. Interrupted ${ids.length} session(s)${wt ? `, removed worktree ${wt.directory} (branch ${wt.branch} kept)` : ""}. ${task.id} is terminal.`,
+    }
+  }
+
   const onSessionEnd: CrewEngine["onSessionEnd"] = async (root, sessionID, outcome) => {
     const task = root.tasks.find((t) => t.workerSessionID === sessionID || t.reviewerSessionID === sessionID || t.qaSessionID === sessionID)
     if (!task || isTerminal(task)) return
@@ -1464,6 +1781,8 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     reviewHandler,
     verdictHandler,
     mergeHandler,
+    retryHandler,
+    abandonHandler,
     onSessionEnd,
     wake,
     flushWakes: (rootID) => wakes.flush(rootID),

@@ -69,9 +69,9 @@ function errorText(err: unknown): string {
 }
 
 /**
- * RPC `act` dispatcher. Later tasks add branches (allow_once, deny, retry,
- * abandon, answer_escalation, dismiss); Task 6 shipped `interrupt` and Task 13
- * adds `set_model`.
+ * RPC `act` dispatcher: `interrupt`, `set_model`, `allow_once`, `deny`,
+ * `answer_escalation`, `dismiss`, and `retry` / `abandon` (which resolve the
+ * coordinator root of `sessionID` and call the engine's task handlers).
  */
 export async function act(hub: Pick<Hub, "deps" | "roots" | "engine">, input: ActInput): Promise<ActResult> {
   try {
@@ -121,6 +121,32 @@ export async function act(hub: Pick<Hub, "deps" | "roots" | "engine">, input: Ac
         if (!hub.engine.escalations.has(target)) return { ok: false, error: "that escalation is not waiting anymore" }
         await hub.engine.escalations.cancel(root, target)
         return { ok: true }
+      }
+      case "retry":
+      case "abandon": {
+        if (!input.sessionID) return { ok: false, error: `${input.action} needs a session id` }
+        const payload = input.payload ?? {}
+        const rawTaskID =
+          typeof input.targetID === "string" && input.targetID.trim().length > 0
+            ? input.targetID
+            : typeof payload.taskID === "string"
+              ? payload.taskID
+              : ""
+        const taskID = rawTaskID.trim()
+        if (!taskID) return { ok: false, error: `${input.action} needs targetID = taskID` }
+        // Operate on the coordinator root of the session the panel is showing.
+        const root = await hub.roots.hydrate(input.sessionID)
+        const res =
+          input.action === "retry"
+            ? await hub.engine.retryHandler(root.rootID, {
+                taskID,
+                ...(typeof payload.notes === "string" && payload.notes.trim().length > 0 ? { notes: payload.notes } : {}),
+              })
+            : await hub.engine.abandonHandler(root.rootID, {
+                taskID,
+                ...(typeof payload.reason === "string" && payload.reason.trim().length > 0 ? { reason: payload.reason } : {}),
+              })
+        return res.ok ? { ok: true } : { ok: false, error: res.content }
       }
       default:
         return { ok: false, error: `action not available yet: ${input.action}` }

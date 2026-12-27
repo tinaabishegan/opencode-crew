@@ -55,6 +55,8 @@ interface PanelState {
   feedLastSeenAt: number
   /** Need ids removed optimistically after an inline action, until a snapshot confirms. */
   hiddenNeeds: Set<string>
+  /** Task ids whose retry/abandon RPC is in flight (drawer buttons disabled). */
+  pendingTaskActs: Set<string>
 }
 
 export default plugin.defineWindow((ctx) => {
@@ -66,6 +68,7 @@ export default plugin.defineWindow((ctx) => {
   const App = ctx.GetService("App")
   const Notifications = ctx.GetService("Notifications")
   const Toast = ctx.GetService("Toast")
+  const Dialog = ctx.GetService("Dialog")
   const Sessions = ctx.GetService("Sessions")
   const changed = ctx.CreateSignal<[]>()
   const panels = new Map<string, PanelState>()
@@ -149,6 +152,7 @@ export default plugin.defineWindow((ctx) => {
         feedScrolledUp: false,
         feedLastSeenAt: 0,
         hiddenNeeds: new Set<string>(),
+        pendingTaskActs: new Set<string>(),
       }
       panels.set(sessionId, st)
     }
@@ -539,8 +543,25 @@ export default plugin.defineWindow((ctx) => {
             st.hiddenNeeds.add(needID)
             changed.Fire()
           }
+          if (input.action === "retry" || input.action === "abandon") {
+            const rawTaskID = typeof input.payload?.taskID === "string" ? input.payload.taskID : input.targetID
+            const taskID = typeof rawTaskID === "string" ? rawTaskID.trim() : ""
+            if (taskID) {
+              // One retry/abandon per task at a time: the drawer buttons stay disabled until the RPC settles.
+              if (st.pendingTaskActs.has(taskID)) return
+              st.pendingTaskActs.add(taskID)
+              changed.Fire()
+              void sendAct(sessionId, input).finally(() => {
+                st.pendingTaskActs.delete(taskID)
+                changed.Fire()
+              })
+              return
+            }
+          }
           void sendAct(sessionId, input, needID)
         },
+        busyTaskIDs: st.pendingTaskActs,
+        confirm: (opts) => Dialog.ConfirmAsync(opts),
         onOpenSession: (sid) => {
           Tabs.Open({ sessionId: sid })
         },

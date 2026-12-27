@@ -311,6 +311,60 @@ export function crewMergeTool(engine: CrewEngine): ToolDef {
   }
 }
 
+const RETRY_SCHEMA = {
+  type: "object",
+  properties: {
+    taskID: {
+      type: "string",
+      minLength: 1,
+      description: "The failed or stalled task to retry (e.g. T-1).",
+    },
+    notes: {
+      type: "string",
+      description: "Optional guidance for the next attempt, appended to the brief after the failure detail.",
+    },
+  },
+  required: ["taskID"],
+  additionalProperties: false,
+} as const
+
+export function crewRetryTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "retry",
+    description:
+      "Coordinator: the way out of a failed or stalled task. Starts attempt n+1 for a stage-failed or health-stalled task only (done and abandoned are terminal; healthy active tasks are refused with their current state). Interrupts the old worker/reviewer/QA sessions, removes the old worktree and recreates the branch from the current merge target, then starts a new worker session whose brief is the original brief plus the failure detail (QA output tail, conflict files, review notes, stall reason) and your notes. Review, merge and QA records reset; the prior failure is kept in attempts. Refused tasks are not changed.",
+    input: RETRY_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.retryHandler(context.sessionID, input),
+  }
+}
+
+const ABANDON_SCHEMA = {
+  type: "object",
+  properties: {
+    taskID: {
+      type: "string",
+      minLength: 1,
+      description: "The task to abandon (e.g. T-1).",
+    },
+    reason: {
+      type: "string",
+      description: "Optional short reason recorded in the feed.",
+    },
+  },
+  required: ["taskID"],
+  additionalProperties: false,
+} as const
+
+export function crewAbandonTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "abandon",
+    description:
+      "Coordinator: terminal stop for any non-terminal task. Interrupts its worker/reviewer/QA sessions, removes its worktree (branch kept) and marks it abandoned. Refuses done tasks and tasks that are already abandoned.",
+    input: ABANDON_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.abandonHandler(context.sessionID, input),
+  }
+}
+
 /** Every Crew tool for the current build; later tasks extend this list. */
 export function crewToolDefs(engine: CrewEngine): ToolDef[] {
   return [
@@ -322,5 +376,7 @@ export function crewToolDefs(engine: CrewEngine): ToolDef[] {
     crewReviewTool(engine),
     crewVerdictTool(engine),
     crewMergeTool(engine),
+    crewRetryTool(engine),
+    crewAbandonTool(engine),
   ]
 }

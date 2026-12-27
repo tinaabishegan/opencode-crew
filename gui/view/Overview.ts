@@ -22,7 +22,7 @@ import {
 } from "../lib/selectors.ts"
 import { renderNeedsYou } from "./NeedsYou.ts"
 import { renderAgentTree } from "./AgentTree.ts"
-import { renderDetailDrawer } from "./DetailDrawer.ts"
+import { renderDetailDrawer, type ConfirmOptions } from "./DetailDrawer.ts"
 import { renderTimeline, type TimelineHover } from "./Timeline.ts"
 import { renderFeed } from "./Feed.ts"
 import { tooltipText } from "../theme.ts"
@@ -54,6 +54,10 @@ export interface OverviewProps {
   feedUnseen: number
   onAction(action: UiAction): void
   onAct(input: ActInput): void
+  /** Task ids whose retry/abandon RPC is in flight (drawer buttons disabled). */
+  busyTaskIDs?: ReadonlySet<string>
+  /** Host confirm dialog for the drawer's Retry / Abandon buttons. */
+  confirm?(opts: ConfirmOptions): Promise<boolean>
   onOpenSession(sessionID: string): void
   onOpenChat(sessionID: string): void
   onCopy(text: string): void
@@ -117,7 +121,13 @@ function treeVersion(snap: CrewSnapshot, ui: UiState, now: number): string {
   }`
 }
 
-function drawerVersion(snap: CrewSnapshot, model: DrawerModel, ui: UiState, now: number): string {
+function drawerVersion(
+  snap: CrewSnapshot,
+  model: DrawerModel,
+  ui: UiState,
+  now: number,
+  busyTaskIDs?: ReadonlySet<string>,
+): string {
   const a = model.agent
   const ticking =
     typeof a.time.startedAt === "number" && a.state !== "idle" && a.state !== "done" && a.state !== "failed"
@@ -144,6 +154,7 @@ function drawerVersion(snap: CrewSnapshot, model: DrawerModel, ui: UiState, now:
     model.subtitle,
     ui.drawerHeight,
     snap.tasks.map((t) => `${t.id}:${t.stage}:${t.health}:${t.attempt}`).join("|"),
+    busyTaskIDs && busyTaskIDs.size > 0 ? [...busyTaskIDs].sort().join(",") : "",
     ticking ? Math.floor(now / 1000) : "",
   ].join("~")
 }
@@ -671,11 +682,13 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
         p.onAction({ type: "drawerHeight", height })
       })
       const drawer = ui.col({ key: "crew-drawer-pane", grow: 1, minH: 0, pad: 10, pt: 6 }, [
-        view.Memo("crew-drawer-section", drawerVersion(snap, model, st, p.now), () =>
+        view.Memo("crew-drawer-section", drawerVersion(snap, model, st, p.now, p.busyTaskIDs), () =>
           renderDetailDrawer(view, {
             snap,
             model,
             now: p.now,
+            busyTaskIDs: p.busyTaskIDs,
+            confirm: p.confirm,
             onClose: () => p.onAction({ type: "closeDrawer" }),
             onOpenChat: p.onOpenChat,
             onCopy: p.onCopy,

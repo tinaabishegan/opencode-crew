@@ -9,10 +9,23 @@ import { modelShort, roleColor, roleLabel, stateColor, stateGlyph, tooltipText }
  * Selecting another agent swaps this content; the tree above stays mounted.
  */
 
+/** Options for the host confirm dialog (structurally matches `DialogConfirmSpec`). */
+export interface ConfirmOptions {
+  title: string
+  body?: string
+  confirmLabel?: string
+  cancelLabel?: string
+  destructive?: boolean
+}
+
 export interface DetailDrawerProps {
   snap: CrewSnapshot
   model: DrawerModel
   now: number
+  /** Task ids whose retry/abandon RPC is in flight; their drawer buttons stay disabled. */
+  busyTaskIDs?: ReadonlySet<string>
+  /** Host confirm dialog (`Dialog.ConfirmAsync`); without it the action is sent directly. */
+  confirm?(opts: ConfirmOptions): Promise<boolean>
   onClose(): void
   onOpenChat(sessionID: string): void
   onCopy(text: string): void
@@ -107,16 +120,27 @@ function renderActions(view: View, p: DetailDrawerProps, task: CrewTask | undefi
           }),
         )
         break
-      case "retry":
+      case "retry": {
+        const busy = Boolean(task && p.busyTaskIDs?.has(task.id))
         buttons.push(
           ui.button({
             key: "drawer-retry",
-            text: "Retry",
+            text: busy ? "Retrying…" : "Retry",
             variant: "outline",
             size: "small",
-            disabled: !task,
-            onPress: view.Handler(() => {
-              if (!task) return
+            disabled: !task || busy,
+            onPress: view.Handler(async () => {
+              if (!task || busy) return
+              if (p.confirm) {
+                const confirmed = await p
+                  .confirm({
+                    title: `Retry ${task.id}?`,
+                    body: `Starts attempt ${task.attempt + 1} for ${task.id} with a fresh worktree and a new worker session. The failure detail stays in the brief.`,
+                    confirmLabel: "Retry",
+                  })
+                  .catch(() => false)
+                if (!confirmed) return
+              }
               act({
                 sessionID: rootID,
                 action: "retry",
@@ -127,16 +151,29 @@ function renderActions(view: View, p: DetailDrawerProps, task: CrewTask | undefi
           }),
         )
         break
-      case "abandon":
+      }
+      case "abandon": {
+        const busy = Boolean(task && p.busyTaskIDs?.has(task.id))
         buttons.push(
           ui.button({
             key: "drawer-abandon",
-            text: "Abandon",
+            text: busy ? "Abandoning…" : "Abandon",
             variant: "danger",
             size: "small",
-            disabled: !task,
-            onPress: view.Handler(() => {
-              if (!task) return
+            disabled: !task || busy,
+            onPress: view.Handler(async () => {
+              if (!task || busy) return
+              if (p.confirm) {
+                const confirmed = await p
+                  .confirm({
+                    title: `Abandon ${task.id}?`,
+                    body: `Stops ${task.id}'s running agents, removes its worktree and marks the task abandoned. This cannot be undone.`,
+                    confirmLabel: "Abandon",
+                    destructive: true,
+                  })
+                  .catch(() => false)
+                if (!confirmed) return
+              }
               act({
                 sessionID: rootID,
                 action: "abandon",
@@ -147,6 +184,7 @@ function renderActions(view: View, p: DetailDrawerProps, task: CrewTask | undefi
           }),
         )
         break
+      }
       default:
         break
     }
