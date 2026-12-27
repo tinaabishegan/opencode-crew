@@ -427,3 +427,13 @@ export function modelSelectOptions(
 export function setModelPayload(role: string, value: string): { role: string; model: string } {
   return { role, model: value === MODEL_INHERIT ? "inherit" : value }
 }
+
+/**
+ * Snapshot as the panel should draw it while optimistic inline actions are in
+ * flight: needs the user already acted on are hidden until the server
+ * snapshot confirms they are gone.
+ */
+export function withoutHiddenNeeds(snap: CrewSnapshot, hidden: ReadonlySet<string>): CrewSnapshot {
+  if (hidden.size === 0 || !snap.needs.some((n) => hidden.has(n.id))) return snap
+  return { ...snap, needs: snap.needs.filter((n) => !hidden.has(n.id)) }
+}

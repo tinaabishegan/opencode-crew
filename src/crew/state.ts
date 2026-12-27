@@ -944,6 +944,10 @@ function onFormCreated(root: RootState, d: Obj, now: number): boolean {
   const sid = sessionIdOf(d)
   const formID = str(d.id) ?? str(d.formID) ?? str(d.formId)
   if (!sid || !formID) return false
+  const md = isObj(d.metadata) ? d.metadata : null
+  const crewMd = md && isObj(md.crew) ? md.crew : null
+  // Mirrored question forms created by crew_escalate are already tracked by the escalation Need.
+  if (crewMd && str(crewMd.escalationID)) return false
   const agent = agentOf(root, sid, now)
   if (!agent) return false
   const formTitle = formTitleOf(d)
@@ -1137,6 +1141,12 @@ export function setPresence(root: RootState, sessionID: string, note: string, no
   pushFeed(root, { at: now, sessionID, agentName: agent.name, role: agent.role, kind: "update", text })
   root.version += 1
   return true
+}
+
+/** Append a feed entry (e.g. an escalation raised or answered) and bump the root version. */
+export function appendFeed(root: RootState, entry: Omit<FeedEntry, "id">): void {
+  pushFeed(root, entry)
+  root.version += 1
 }
 
 export function addAsk(root: RootState, ask: PendingAsk): void {

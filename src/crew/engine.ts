@@ -1,9 +1,10 @@
 import { askWakeText } from "./asks.ts"
 import { DEFAULT_CONFIG, loadCrewConfig } from "./config.ts"
 import { oneLine } from "./describe.ts"
+import { CANCELLED_ANSWER, DISMISSED_ANSWER, createEscalations, type Escalations } from "./escalate.ts"
 import { createWakeQueue, wakeCoordinator } from "./messages.ts"
 import { resolveModel, validateModel } from "./models.ts"
-import { addAsk, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
+import { addAsk, applyEvent, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
 import type { CrewDeps } from "./deps.ts"
 import type { Roots } from "./roots.ts"
 import type { ActResult } from "../rpc.ts"
@@ -104,6 +105,18 @@ export interface CrewEngine {
   decide(root: RootState, input: DecideInput): Promise<DecideResult>
   /** `crew_decide` tool: coordinator-only wrapper that resolves the calling root. */
   decideFor(sessionID: string, input: unknown): Promise<ToolOutcome>
+  /** Waiting escalations (coordinator → human hand-offs). */
+  escalations: Escalations
+  /** `crew_escalate` tool: coordinator-only, blocks until the human answers. */
+  escalateFor(sessionID: string, input: unknown, signal?: AbortSignal): Promise<ToolOutcome>
+  /** Act `allow_once` / `deny`: reply to a pending permission (root's own or escalated worker's) and settle its Need. */
+  resolvePermission(
+    root: RootState,
+    decision: "allow" | "deny",
+    input: { targetID?: string; payload?: Record<string, unknown> },
+  ): Promise<ActResult>
+  /** Feed host events into waiting escalations (called for every observed event). */
+  onCrewEvent(root: RootState, ev: CrewEvent): Promise<void>
   /** Send one synthetic wake-up message to the coordinator (retries once, logs failures). */
   wake(root: RootState, text: string): Promise<void>
   /** Flush queued coordinator wakes now (one root, or all); tests and shutdown. */
@@ -142,6 +155,12 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
   roots.resolveModels = modelsFor
 
   const wakes = createWakeQueue(deps)
+  const escalations = createEscalations(deps, {
+    onChange: async (root, needsChanged) => {
+      await roots.persist(root)
+      await roots.publish(root, needsChanged)
+    },
+  })
   // Ask ids already announced to the coordinator, so a redelivered ask event
   // does not wake it twice.
   const wokenAsks = new Set<string>()
@@ -360,6 +379,109 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     return { ok: true, content: `Worker ask ${what} ${how}; the worker continues.` }
   }
 
+  const escalateFor: CrewEngine["escalateFor"] = async (sessionID, rawInput, signal) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return {
+        ok: false,
+        content: "crew_escalate is the coordinator's tool: only the coordinator session can bring a decision to the human.",
+      }
+    }
+    const title = typeof input.title === "string" ? input.title.trim() : ""
+    if (!title) {
+      return { ok: false, content: "crew_escalate needs a non-empty title: one plain sentence describing what you need from the human." }
+    }
+    const requestID = str(input.requestID)
+    const formID = str(input.formID)
+    if (requestID && !root.asks.some((a) => a.requestID === requestID)) {
+      return { ok: false, content: `no pending permission request with requestID "${requestID}" — it may already have been answered.` }
+    }
+    if (formID && !root.asks.some((a) => a.formID === formID)) {
+      return { ok: false, content: `no pending worker question with formID "${formID}" — it may already have been answered.` }
+    }
+    if (signal?.aborted) return { ok: false, content: "Escalation cancelled before the human saw it." }
+    const detail = typeof input.detail === "string" && input.detail.trim().length > 0 ? input.detail.trim() : undefined
+    const options = Array.isArray(input.options)
+      ? input.options
+          .filter((o): o is string => typeof o === "string")
+          .map((o) => o.trim())
+          .filter((o) => o.length > 0)
+          .slice(0, 6)
+      : []
+    try {
+      const res = await escalations.create(
+        root,
+        {
+          title,
+          ...(detail ? { detail } : {}),
+          ...(requestID ? { requestID } : {}),
+          ...(formID ? { formID } : {}),
+          ...(options.length > 0 ? { options } : {}),
+        },
+        sessionID,
+        signal,
+      )
+      if (res.answer === CANCELLED_ANSWER) return { ok: false, content: "Escalation cancelled before the human answered." }
+      if (res.answer === DISMISSED_ANSWER) return { ok: false, content: "The human dismissed the escalation without answering." }
+      return { ok: true, content: `The human answered: ${res.answer}` }
+    } catch (err) {
+      return { ok: false, content: `Could not raise the escalation: ${errText(err)}` }
+    }
+  }
+
+  const resolvePermission: CrewEngine["resolvePermission"] = async (root, decision, input) => {
+    const payload = isObj(input.payload) ? input.payload : {}
+    const target = str(input.targetID) ?? str(payload.escalationID) ?? str(payload.needID) ?? ""
+    if (!target) return { ok: false, error: "a permission action needs targetID (requestID or escalationID)" }
+    let need = root.needs.find((n) => n.requestID === target || n.escalationID === target || n.id === target)
+    if (!need) {
+      const needID = str(payload.needID)
+      if (needID) need = root.needs.find((n) => n.id === needID)
+    }
+    let escalationID = need?.escalationID
+    let requestID = need?.requestID
+    let ask = need?.askID ? root.asks.find((a) => a.id === need!.askID) : undefined
+    if (!requestID) {
+      const pending = escalations.get(target) ?? (escalationID ? escalations.get(escalationID) : undefined)
+      if (pending) {
+        escalationID = escalationID ?? pending.escalationID
+        requestID = pending.requestID
+        if (!ask && pending.askID) ask = root.asks.find((a) => a.id === pending.askID)
+      }
+    }
+    if (!requestID) return { ok: false, error: `no pending permission request matches "${target}"` }
+    const sessionID = ask?.sessionID ?? need?.sessionID ?? root.rootID
+    const message = str(payload.message)
+    try {
+      await deps.permissions.reply(sessionID, requestID, decision === "allow" ? "once" : "reject", message)
+    } catch (err) {
+      return { ok: false, error: `could not reply to the permission request: ${errText(err)}` }
+    }
+    const needsBefore = root.needs.length
+    let changed = false
+    if (escalationID && escalations.has(escalationID)) {
+      if (await escalations.answer(root, escalationID, decision, { host: true })) changed = true
+    }
+    const now = deps.now()
+    const settledEvent: CrewEvent = {
+      id: `act:perm:${requestID}:${now}`,
+      type: "permission.replied",
+      at: now,
+      data: { sessionID, requestID, reply: decision === "allow" ? "once" : "reject" },
+    }
+    if (applyEvent(root, settledEvent, now)) changed = true
+    if (changed) {
+      await roots.persist(root)
+      await roots.publish(root, root.needs.length < needsBefore)
+    }
+    return { ok: true }
+  }
+
+  const onCrewEvent: CrewEngine["onCrewEvent"] = async (root, ev) => {
+    await escalations.onEvent(root, ev)
+  }
+
   const wake: CrewEngine["wake"] = async (root, text) => {
     await wakeCoordinator(deps, root.rootID, text)
   }
@@ -374,6 +496,10 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     onAskReplied,
     decide,
     decideFor,
+    escalations,
+    escalateFor,
+    resolvePermission,
+    onCrewEvent,
     wake,
     flushWakes: (rootID) => wakes.flush(rootID),
     dispose: () => wakes.dispose(),

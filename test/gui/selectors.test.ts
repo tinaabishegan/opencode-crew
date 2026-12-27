@@ -17,6 +17,7 @@ import {
   setModelPayload,
   summary,
   visibleRows,
+  withoutHiddenNeeds,
 } from "../../gui/lib/selectors.ts"
 import type { AgentNode, CrewSnapshot, CrewTask, Need } from "../../gui/lib/types.ts"
 
@@ -232,6 +233,15 @@ test("cycleNeedSession steps through unique need sessions and wraps", () => {
   // selection is not a need -> jump to the first / last need session
   assert.equal(cycleNeedSession(needs, "other", 1), "root")
   assert.equal(cycleNeedSession(needs, "other", -1), "w1")
+})
+
+test("withoutHiddenNeeds masks optimistically answered items and returns the same snapshot otherwise", () => {
+  const s = snap({ needs: [need("n1", "root"), need("n2", "w1")] })
+  assert.equal(withoutHiddenNeeds(s, new Set()), s)
+  assert.equal(withoutHiddenNeeds(s, new Set(["nope"])), s)
+  const masked = withoutHiddenNeeds(s, new Set(["n1"]))
+  assert.deepEqual(masked.needs.map((n) => n.id), ["n2"])
+  assert.equal(s.needs.length, 2, "the source snapshot is not mutated")
 })
 
 test("pipelineColumns always returns the five columns in order", () => {

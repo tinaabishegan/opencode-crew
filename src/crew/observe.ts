@@ -16,6 +16,8 @@ export type SessionOutcome = "succeeded" | "failed" | "interrupted"
 
 export interface ObserveHandlers {
   onEvent?(root: RootState, ev: CrewEvent): void
+  /** Every observed event (even when the reducer changed nothing), after the reducer ran. */
+  onEngineEvent?(root: RootState, ev: CrewEvent): void
   /** A worker's permission ask or question arrived (permission.asked / form.created on a non-root session). */
   onAsk?(root: RootState, ev: CrewEvent): void
   /** A worker's permission/form was settled by the host (permission.replied / form.replied / form.cancelled). */
@@ -38,6 +40,9 @@ export function engineHandlers(engine: CrewEngine): ObserveHandlers {
     }
   }
   return {
+    onEngineEvent: (root, ev) => {
+      void engine.onCrewEvent(root, ev).catch(warn("onCrewEvent"))
+    },
     onAsk: (root, ev) => {
       const sid = isObj(ev.data) ? str(ev.data.sessionID) : undefined
       const agent = sid ? root.agents.get(sid) : undefined
@@ -233,6 +238,11 @@ export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHan
         const now = deps.now()
         const needsBefore = root.needs.length
         const changed = applyEvent(root, ev, now)
+        try {
+          handlers.onEngineEvent?.(root, ev)
+        } catch (err) {
+          warn(`onEngineEvent handler failed: ${String(err)}`)
+        }
         if (!changed) continue
         const needsChanged = root.needs.length !== needsBefore
 

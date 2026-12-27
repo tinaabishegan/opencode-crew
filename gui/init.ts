@@ -11,7 +11,7 @@ import {
 } from "./lib/store.ts"
 import type { ActInput, ActResult, AgentSegment, CrewSnapshot } from "./lib/types.ts"
 import { feedToast, unseenWhileScrolled } from "./lib/feed.ts"
-import { pillLabel, shouldNotify, tabTitle } from "./lib/selectors.ts"
+import { pillLabel, shouldNotify, tabTitle, withoutHiddenNeeds } from "./lib/selectors.ts"
 import { pillIcon, toastVariant } from "./theme.ts"
 import { renderOverview } from "./view/Overview.ts"
 import type { TimelineHover } from "./view/Timeline.ts"
@@ -53,6 +53,8 @@ interface PanelState {
   /** Feed scroll state: paused while the reader is away from the top. */
   feedScrolledUp: boolean
   feedLastSeenAt: number
+  /** Need ids removed optimistically after an inline action, until a snapshot confirms. */
+  hiddenNeeds: Set<string>
 }
 
 export default plugin.defineWindow((ctx) => {
@@ -146,6 +148,7 @@ export default plugin.defineWindow((ctx) => {
         timelineHover: null,
         feedScrolledUp: false,
         feedLastSeenAt: 0,
+        hiddenNeeds: new Set<string>(),
       }
       panels.set(sessionId, st)
     }
@@ -314,6 +317,10 @@ export default plugin.defineWindow((ctx) => {
       const snap = res.ok ? res.json?.output : undefined
       if (res.ok && snap && typeof snap === "object" && typeof snap.rootID === "string") {
         st.ui = reduceUi(st.ui, { type: "snapshot", snap })
+        // Once the real snapshot no longer contains a hidden need, drop the optimistic mask.
+        for (const id of [...st.hiddenNeeds]) {
+          if (!snap.needs.some((n) => n.id === id)) st.hiddenNeeds.delete(id)
+        }
         st.error = null
         observeSnapshot(snap)
       } else {
@@ -370,8 +377,9 @@ export default plugin.defineWindow((ctx) => {
     }, REFETCH_COALESCE_MS)
   }
 
-  const sendAct = async (sessionId: string, input: ActInput): Promise<void> => {
+  const sendAct = async (sessionId: string, input: ActInput, optimisticNeedID?: string): Promise<boolean> => {
     const st = stateFor(sessionId)
+    let ok = false
     try {
       const res = await Server.RpcAsync<{ output?: ActResult }>("crew", "act", input)
       const out = res.ok ? res.json?.output : undefined
@@ -381,13 +389,23 @@ export default plugin.defineWindow((ctx) => {
         st.error = out.error ?? "action failed"
       } else {
         st.error = null
+        ok = true
         scheduleRefetch(sessionId)
       }
     } catch (err) {
       st.error = err instanceof Error ? err.message : String(err)
     }
+    if (!ok && optimisticNeedID) st.hiddenNeeds.delete(optimisticNeedID)
     changed.Fire()
+    return ok
   }
+
+  const OPTIMISTIC_NEED_ACTIONS = new Set<ActInput["action"]>([
+    "allow_once",
+    "deny",
+    "answer_escalation",
+    "dismiss",
+  ])
 
   const eventConn = Server.OnEvent<{ rootID?: string; sessionID?: string }>("rpc.crew.", {
     allServers: false,
@@ -456,8 +474,11 @@ export default plugin.defineWindow((ctx) => {
         st.ui.snapshot ?? { feed: [] },
       )
 
+      // Hide a need the moment the user clicks its inline action; the server
+      // event/snapshot confirms it (and a failed act brings it back).
+      const snapForView = st.ui.snapshot ? withoutHiddenNeeds(st.ui.snapshot, st.hiddenNeeds) : null
       return renderOverview(view, {
-        snap: st.ui.snapshot,
+        snap: snapForView,
         ui: st.ui,
         now: Date.now(),
         active: props.active,
@@ -513,7 +534,12 @@ export default plugin.defineWindow((ctx) => {
           changed.Fire()
         },
         onAct: (input) => {
-          void sendAct(sessionId, input)
+          const needID = typeof input.payload?.needID === "string" ? input.payload.needID : undefined
+          if (needID && OPTIMISTIC_NEED_ACTIONS.has(input.action)) {
+            st.hiddenNeeds.add(needID)
+            changed.Fire()
+          }
+          void sendAct(sessionId, input, needID)
         },
         onOpenSession: (sid) => {
           Tabs.Open({ sessionId: sid })

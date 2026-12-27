@@ -39,8 +39,11 @@ export async function registerTools(ctx: Plugin.Context, tools: ToolDef[]): Prom
         description: tool.description,
         input: tool.input,
         options: { namespace: CREW_TOOL_NAMESPACE.name, codemode: false },
-        execute: async (input: unknown, context: { sessionID?: unknown }) => {
-          const res = await tool.execute(input, { sessionID: String(context?.sessionID ?? "") })
+        execute: async (input: unknown, context: { sessionID?: unknown; signal?: AbortSignal }) => {
+          const res = await tool.execute(input, {
+            sessionID: String(context?.sessionID ?? ""),
+            ...(context?.signal ? { signal: context.signal } : {}),
+          })
           return { content: res.content }
         },
       } as never)
@@ -142,7 +145,47 @@ export function crewDecideTool(engine: CrewEngine): ToolDef {
   }
 }
 
+const ESCALATE_SCHEMA = {
+  type: "object",
+  properties: {
+    title: {
+      type: "string",
+      minLength: 1,
+      description: "One plain sentence for Needs you: what you need the human to decide or provide.",
+    },
+    detail: {
+      type: "string",
+      description: "Optional supporting detail (context, trade-offs, impact) shown under the title.",
+    },
+    requestID: {
+      type: "string",
+      description: "A worker's pending permission request id to hand to the human (allow/deny comes back as the answer).",
+    },
+    formID: {
+      type: "string",
+      description: "A worker's pending question form id to hand to the human (their reply comes back as the answer).",
+    },
+    options: {
+      type: "array",
+      items: { type: "string" },
+      description: 'Short answer choices for the human (at most 6, e.g. ["Yes", "No"]). Omit to let them answer free text via a form on your session.',
+    },
+  },
+  required: ["title"],
+  additionalProperties: false,
+} as const
+
+export function crewEscalateTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "escalate",
+    description:
+      "Coordinator: bring a decision, risk or worker ask to the human. Creates a Needs-you item and blocks this call until the human answers in the panel or replies in the form on your session. Pass options for inline choice buttons; otherwise a question form is created on your session and mirrored in the panel. Pass requestID or formID to escalate a worker's pending permission or question: the human's allow/deny or answer is returned here and settles their request too. First answer wins. Use only when you cannot decide yourself.",
+    input: ESCALATE_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.escalateFor(context.sessionID, input, context.signal),
+  }
+}
+
 /** Every Crew tool for the current build; later tasks extend this list. */
 export function crewToolDefs(engine: CrewEngine): ToolDef[] {
-  return [crewUpdateTool(engine), crewModelTool(engine), crewDecideTool(engine)]
+  return [crewUpdateTool(engine), crewModelTool(engine), crewDecideTool(engine), crewEscalateTool(engine)]
 }

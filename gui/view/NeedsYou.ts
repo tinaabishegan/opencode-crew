@@ -79,6 +79,14 @@ function renderNeed(
       payload: { needID: need.id, answer: choice },
     })
   }
+  const dismiss = () => {
+    act({
+      sessionID: snap.rootID,
+      action: "dismiss",
+      targetID: need.escalationID ?? need.id,
+      payload: { needID: need.id, sessionID: need.sessionID, agentName: need.agentName },
+    })
+  }
   const open = () => {
     if (need.kind === "config" && p.openConfig) p.openConfig(need)
     else p.openSession(need.sessionID)
@@ -140,6 +148,17 @@ function renderNeed(
           variant: "neutral",
           size: "small",
           onPress: view.Handler(() => open()),
+        }),
+      )
+    }
+    if (need.kind === "escalation" && need.escalationID) {
+      buttons.push(
+        ui.button({
+          key: `dismiss-${need.id}`,
+          text: "Dismiss",
+          variant: "ghost",
+          size: "small",
+          onPress: view.Handler(() => dismiss()),
         }),
       )
     }

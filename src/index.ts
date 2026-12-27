@@ -95,6 +95,33 @@ export async function act(hub: Pick<Hub, "deps" | "roots" | "engine">, input: Ac
         const root = await hub.roots.hydrate(input.sessionID)
         return hub.engine.setModel(root, { role: role as RoleKey | "all", model })
       }
+      case "allow_once":
+      case "deny": {
+        if (!input.sessionID) return { ok: false, error: `${input.action} needs a session id` }
+        const root = await hub.roots.hydrate(input.sessionID)
+        return hub.engine.resolvePermission(root, input.action === "allow_once" ? "allow" : "deny", input)
+      }
+      case "answer_escalation": {
+        if (!input.sessionID) return { ok: false, error: "answer_escalation needs a session id" }
+        const payload = input.payload ?? {}
+        const answer = typeof payload.answer === "string" ? payload.answer.trim() : ""
+        const target = input.targetID ?? (typeof payload.escalationID === "string" ? payload.escalationID : "")
+        if (!target) return { ok: false, error: "answer_escalation needs targetID = escalationID" }
+        if (!answer) return { ok: false, error: "answer_escalation needs payload.answer" }
+        const root = await hub.roots.hydrate(input.sessionID)
+        const ok = await hub.engine.escalations.answer(root, target, answer)
+        return ok ? { ok: true } : { ok: false, error: "that escalation is not waiting for an answer" }
+      }
+      case "dismiss": {
+        if (!input.sessionID) return { ok: false, error: "dismiss needs a session id" }
+        const payload = input.payload ?? {}
+        const target = input.targetID ?? (typeof payload.escalationID === "string" ? payload.escalationID : "")
+        if (!target) return { ok: false, error: "dismiss needs targetID = escalationID" }
+        const root = await hub.roots.hydrate(input.sessionID)
+        if (!hub.engine.escalations.has(target)) return { ok: false, error: "that escalation is not waiting anymore" }
+        await hub.engine.escalations.cancel(root, target)
+        return { ok: true }
+      }
       default:
         return { ok: false, error: `action not available yet: ${input.action}` }
     }
