@@ -1221,7 +1221,7 @@ export function buildSnapshot(root: RootState, now: number): CrewSnapshot {
   }
   const models = {} as Record<RoleKey, RoleModel>
   for (const role of ROLE_KEYS) models[role] = { ...root.models[role] }
-  return {
+  const snapshot: CrewSnapshot = {
     rootID: root.rootID,
     title: root.title,
     directory: root.directory,
@@ -1235,4 +1235,8 @@ export function buildSnapshot(root: RootState, now: number): CrewSnapshot {
     models,
     totals,
   }
+  // RPC output validation requires plain JSON: strip own `undefined` properties
+  // (e.g. `waitingOn: undefined` cleared by unblock) that JSON serialization
+  // would otherwise reject as "Expected JSON value".
+  return JSON.parse(JSON.stringify(snapshot)) as CrewSnapshot
 }

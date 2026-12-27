@@ -255,6 +255,27 @@ test("worker events resolve to the coordinator root; onAsk fires for worker asks
   }
 })
 
+test("snapshot/hydrate resolve a native child or crew worker session to the coordinator root", async () => {
+  const deps = createFakeDeps({ directory: "D:/proj" })
+  deps.sessionsData.set("r", { id: "r", title: "root", agent: "build", directory: "D:/proj" })
+  deps.sessionsData.set("c1", { id: "c1", title: "child", parentID: "r", agent: "general", directory: "D:/proj" })
+  deps.sessionsData.set("w1", {
+    id: "w1",
+    title: "@crew developer",
+    agent: "crew-developer",
+    directory: "D:/proj",
+    metadata: { crew: { rootID: "r", taskID: "T-1", role: "developer", parentID: "r" } },
+  })
+  const roots = createRoots(deps)
+  const fromChild = await roots.snapshot("c1")
+  assert.equal(fromChild.rootID, "r")
+  const fromWorker = await roots.snapshot("w1")
+  assert.equal(fromWorker.rootID, "r")
+  assert.equal(roots.all().length, 1)
+  assert.ok(roots.get("r"))
+  assert.ok(fromWorker.agents.some((a) => a.sessionID === "w1" && a.crew))
+})
+
 test("concurrent hydrate calls share one RootState; snapshot of an unknown session creates the root", async () => {
   const deps = createFakeDeps({ directory: "D:/proj" })
   const roots = createRoots(deps)

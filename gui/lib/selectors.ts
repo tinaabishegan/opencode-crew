@@ -1,0 +1,253 @@
+import type { AgentNode, AgentState, CrewSnapshot, CrewTask } from "./types.ts"
+
+/**
+ * Pure selectors feeding the Crew panel. No host or ambient types here so the
+ * same code runs in the GUI VM and under plain Node tests.
+ */
+
+export interface TreeRow {
+  agent: AgentNode
+  depth: number
+  hasChildren: boolean
+}
+
+function startedAt(agent: AgentNode): number {
+  const t = agent.time?.startedAt
+  return typeof t === "number" ? t : Number.MAX_SAFE_INTEGER
+}
+
+function byStartThenName(a: AgentNode, b: AgentNode): number {
+  const d = startedAt(a) - startedAt(b)
+  if (d !== 0) return d
+  const n = a.name.localeCompare(b.name)
+  if (n !== 0) return n
+  return a.sessionID.localeCompare(b.sessionID)
+}
+
+function byRootOrder(a: AgentNode, b: AgentNode): number {
+  const ca = a.role === "coordinator" ? 0 : 1
+  const cb = b.role === "coordinator" ? 0 : 1
+  if (ca !== cb) return ca - cb
+  return byStartThenName(a, b)
+}
+
+export function buildTree(agents: AgentNode[]): TreeRow[] {
+  const byId = new Map<string, AgentNode>()
+  for (const a of agents) {
+    if (a && typeof a.sessionID === "string" && !byId.has(a.sessionID)) byId.set(a.sessionID, a)
+  }
+  const children = new Map<string, AgentNode[]>()
+  const roots: AgentNode[] = []
+  for (const a of byId.values()) {
+    const parent = a.parentID
+    if (parent && parent !== a.sessionID && byId.has(parent)) {
+      const list = children.get(parent)
+      if (list) list.push(a)
+      else children.set(parent, [a])
+    } else {
+      roots.push(a)
+    }
+  }
+  roots.sort(byRootOrder)
+  for (const list of children.values()) list.sort(byStartThenName)
+
+  const rows: TreeRow[] = []
+  const visited = new Set<string>()
+  const visit = (node: AgentNode, depth: number) => {
+    if (visited.has(node.sessionID)) return
+    visited.add(node.sessionID)
+    const kids = children.get(node.sessionID) ?? []
+    rows.push({ agent: node, depth, hasChildren: kids.length > 0 })
+    for (const kid of kids) visit(kid, depth + 1)
+  }
+  for (const root of roots) visit(root, 0)
+  // Components made purely of cycles have no natural root; surface them anyway.
+  if (visited.size < byId.size) {
+    const remaining = [...byId.values()].filter((a) => !visited.has(a.sessionID)).sort(byRootOrder)
+    for (const node of remaining) visit(node, 0)
+  }
+  return rows
+}
+
+/** Pre-order rows with descendants of collapsed agents hidden (the collapsed agent stays). */
+export function visibleRows(agents: AgentNode[], collapsed: string[]): TreeRow[] {
+  const rows = buildTree(agents)
+  if (collapsed.length === 0) return rows
+  const hidden = new Set(collapsed)
+  const out: TreeRow[] = []
+  const collapsedDepths: number[] = []
+  for (const row of rows) {
+    while (collapsedDepths.length > 0 && row.depth <= collapsedDepths[collapsedDepths.length - 1]) {
+      collapsedDepths.pop()
+    }
+    if (collapsedDepths.length > 0) continue
+    out.push(row)
+    if (row.hasChildren && hidden.has(row.agent.sessionID)) collapsedDepths.push(row.depth)
+  }
+  return out
+}
+
+export function needsCount(snap: CrewSnapshot): number {
+  return snap.needs.length
+}
+
+export function summary(snap: CrewSnapshot): { working: number; done: number; needs: number } {
+  return { working: snap.totals.working, done: snap.totals.done, needs: snap.needs.length }
+}
+
+export type AgentFilter = "all" | "working" | "needs" | "done"
+
+function matchesFilter(agent: AgentNode, filter: AgentFilter): boolean {
+  switch (filter) {
+    case "all":
+      return true
+    case "working":
+      return agent.state === "thinking" || agent.state === "tool"
+    case "needs":
+      return agent.state === "blocked" && agent.waitingOn === "user"
+    case "done":
+      return agent.state === "done"
+  }
+}
+
+export function filterAgents(rows: TreeRow[], filter: AgentFilter, query: string, tasks: CrewTask[] = []): TreeRow[] {
+  const q = query.trim().toLowerCase()
+  const titleByTask = new Map<string, string>()
+  for (const t of tasks) titleByTask.set(t.id, t.title)
+  return rows.filter((row) => {
+    const a = row.agent
+    if (!matchesFilter(a, filter)) return false
+    if (!q) return true
+    const taskTitle = a.taskID ? (titleByTask.get(a.taskID) ?? "") : ""
+    const haystack = [
+      a.name,
+      a.label ?? "",
+      a.role,
+      a.agent,
+      a.taskID ?? "",
+      a.worktree?.branch ?? "",
+      a.worktree?.name ?? "",
+      taskTitle,
+    ]
+      .join(" ")
+      .toLowerCase()
+    return haystack.includes(q)
+  })
+}
+
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000))
+  const h = Math.floor(total / 3600)
+  const m = Math.floor((total % 3600) / 60)
+  const s = total % 60
+  const ss = String(s).padStart(2, "0")
+  if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${ss}`
+  return `${m}:${ss}`
+}
+
+export type PipelineStage = "plan" | "build" | "review" | "merge" | "qa"
+
+export type PipelineMarker = "✓" | "●" | "⚠" | "✕" | "○" | "🔒"
+
+export interface PipelineChip {
+  taskID: string
+  title: string
+  marker: PipelineMarker
+  workerSessionID?: string
+  clickable: boolean
+}
+
+export interface PipelineColumn {
+  stage: PipelineStage
+  chips: PipelineChip[]
+}
+
+const PIPELINE_STAGES: PipelineStage[] = ["plan", "build", "review", "merge", "qa"]
+
+function failedStage(task: CrewTask): PipelineStage {
+  const qa = task.qa
+  if (qa && (qa.status !== "pending" || qa.commands.length > 0 || qa.agentVerdict !== undefined || qa.notes.length > 0)) {
+    return "qa"
+  }
+  if (task.merge?.commit) return "qa"
+  if (task.merge?.notes !== undefined || task.merge?.commit !== undefined) return "merge"
+  if (task.review) {
+    if (task.review.verdict === "fail") return "review"
+    if (task.review.verdict === "pass") return "merge"
+    return "review"
+  }
+  return "build"
+}
+
+export function pipelineColumns(tasks: CrewTask[]): PipelineColumn[] {
+  const cols: PipelineColumn[] = PIPELINE_STAGES.map((stage) => ({ stage, chips: [] }))
+  const column = (stage: PipelineStage) => cols.find((c) => c.stage === stage)!
+  for (const task of tasks) {
+    if (task.stage === "abandoned") continue
+    const stalled = task.health === "stalled"
+    const canClick = Boolean(task.workerSessionID)
+    const add = (stage: PipelineStage, base: PipelineMarker, clickable: boolean) => {
+      const marker: PipelineMarker = stalled && base !== "✕" ? "⚠" : base
+      column(stage).chips.push({
+        taskID: task.id,
+        title: task.title,
+        marker,
+        ...(task.workerSessionID ? { workerSessionID: task.workerSessionID } : {}),
+        clickable,
+      })
+    }
+    add("plan", "✓", canClick)
+    if (task.stage === "failed") {
+      add(failedStage(task), "✕", canClick)
+      continue
+    }
+    switch (task.stage) {
+      case "building":
+        add("build", "●", canClick)
+        add("merge", "🔒", false)
+        break
+      case "reviewing":
+        add("review", "🔒", canClick)
+        add("merge", "🔒", false)
+        break
+      case "review_passed":
+        add("review", "✓", canClick)
+        add("merge", "○", canClick)
+        break
+      case "merging":
+        add("merge", "●", canClick)
+        break
+      case "qa_running":
+        add("qa", "●", canClick)
+        break
+      case "done":
+        add("qa", "✓", canClick)
+        break
+      default:
+        break
+    }
+  }
+  return cols
+}
+
+/** Human-friendly agent name for an agent state, including a waiting-on qualifier. */
+export function stateLabel(state: AgentState, waitingOn?: "coordinator" | "user"): string {
+  switch (state) {
+    case "idle":
+      return "idle"
+    case "thinking":
+      return "thinking"
+    case "tool":
+      return "working"
+    case "waiting":
+      return "waiting"
+    case "done":
+      return "done"
+    case "failed":
+      return "failed"
+    case "blocked":
+      if (waitingOn === "coordinator") return "waiting on coordinator"
+      if (waitingOn === "user") return "needs you"
+      return "blocked"
+  }
+}

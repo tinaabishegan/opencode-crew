@@ -60,6 +60,36 @@ function crewRootOf(session: SessionRecord): string | undefined {
   return crew ? str(crew.rootID) : undefined
 }
 
+/**
+ * Walk metadata.crew.rootID / parentID from any session to the coordinator
+ * root. The panel always shows the root's tree even when a worker tab or a
+ * native subagent session is routed.
+ */
+async function resolveRootID(deps: CrewDeps, sessionID: string): Promise<string> {
+  let cur = sessionID
+  const seen = new Set<string>()
+  for (let i = 0; i < 12; i++) {
+    if (seen.has(cur)) break
+    seen.add(cur)
+    let info: SessionRecord | null = null
+    try {
+      info = await deps.sessions.get(cur)
+    } catch {
+      info = null
+    }
+    if (!info) break
+    const crewRoot = crewRootOf(info)
+    if (crewRoot && crewRoot !== cur && !seen.has(crewRoot)) {
+      cur = crewRoot
+      continue
+    }
+    const parent = info.parentID
+    if (!parent || parent === cur) break
+    cur = parent
+  }
+  return cur
+}
+
 function sessionEventData(s: SessionRecord): Obj {
   const data: Obj = { sessionID: s.id }
   if (s.parentID) data.parentID = s.parentID
@@ -105,12 +135,15 @@ export function createRoots(deps: CrewDeps): Roots {
     },
 
     async hydrate(sessionID: string): Promise<RootState> {
-      const existing = map.get(sessionID)
+      const cached = map.get(sessionID)
+      if (cached) return cached
+      const rootID = await resolveRootID(deps, sessionID)
+      const existing = map.get(rootID)
       if (existing) return existing
-      const pending = inflight.get(sessionID)
+      const pending = inflight.get(rootID)
       if (pending) return pending
-      const p = doHydrate(sessionID).finally(() => inflight.delete(sessionID))
-      inflight.set(sessionID, p)
+      const p = doHydrate(rootID).finally(() => inflight.delete(rootID))
+      inflight.set(rootID, p)
       return p
     },
 
