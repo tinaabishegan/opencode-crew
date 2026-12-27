@@ -1,0 +1,312 @@
+import type { Plugin } from "@opencode/plugin"
+import type { PermissionRule } from "./deps.ts"
+import { rolePrompt } from "./prompts.ts"
+import type { CrewConfig, RoleKey } from "./types.ts"
+
+/**
+ * Hidden role agents and the `/ship` command (spec §8.1).
+ *
+ * Agents are registered with `ctx.agent.transform` and stay hidden from the
+ * agent picker; sessions still name them by id. Permissions follow the
+ * worktree-scoped trust posture: an explicit `* ask` base so nothing outside
+ * the allow list runs silently, allows for the role's own worktree and safe
+ * read/test/git commands, outright denies for edits outside the worktree and
+ * `git push`, and `{ action: "skill", resource: "crew-*", effect: "allow" }` so
+ * the bundled skills load without asking. The platform appends its own trailing
+ * rules for subagent agents (browser deny, skill browser deny); browser access
+ * for QA is therefore granted per session at `session.create` (spike ruling
+ * R3/R4), while the agent-level allow still reflects `roles.qa.browser`.
+ */
+
+export const ROLE_IDS: Record<RoleKey, string> = {
+  researcher: "crew-researcher",
+  developer: "crew-developer",
+  reviewer: "crew-reviewer",
+  qa: "crew-qa",
+}
+
+export interface RoleAgentDef {
+  id: string
+  name: string
+  description: string
+  hidden: true
+  mode: "subagent"
+  system: string
+  color: string
+  permissions: PermissionRule[]
+}
+
+export interface RoleOptions {
+  /** Absolute root of a developer's task worktree; edits are allowed only under it. */
+  worktreeRoot?: string
+}
+
+const ROLE_META: Record<RoleKey, { name: string; description: string; color: string }> = {
+  researcher: {
+    name: "Crew Researcher",
+    description: "Read-only investigation for a Crew task: searches the codebase and returns findings with file:line citations and confidence.",
+    color: "#14b8a6",
+  },
+  developer: {
+    name: "Crew Developer",
+    description: "Implements one Crew task inside its own git worktree, runs tests and commits the change on its branch.",
+    color: "#3b82f6",
+  },
+  reviewer: {
+    name: "Crew Reviewer",
+    description: "Reviews a Crew task's diff against its brief for correctness, security, tests and scope, and reports a pass or fail verdict.",
+    color: "#a855f7",
+  },
+  qa: {
+    name: "Crew QA",
+    description: "Verifies a merged Crew task end to end with Playwright and browser checks and reports a verdict with evidence paths.",
+    color: "#22c55e",
+  },
+}
+
+// --- Permission building blocks ---------------------------------------------
+
+const ASK_ALL: PermissionRule = { action: "*", resource: "*", effect: "ask" }
+const SKILL_ALLOW: PermissionRule = { action: "skill", resource: "crew-*", effect: "allow" }
+/** Workers post presence through crew_update; QA/reviewers return verdicts through crew_verdict. */
+const UPDATE_ALLOW: PermissionRule = { action: "crew_update", resource: "*", effect: "allow" }
+const VERDICT_ALLOW: PermissionRule = { action: "crew_verdict", resource: "*", effect: "allow" }
+
+const READ_ALLOWS: PermissionRule[] = [
+  { action: "read", resource: "*", effect: "allow" },
+  { action: "glob", resource: "*", effect: "allow" },
+  { action: "grep", resource: "*", effect: "allow" },
+]
+
+/** Fallback edit policy for a role that never edits. */
+const EDIT_DENY_ALL: PermissionRule = { action: "edit", resource: "**", effect: "deny" }
+
+const NO_QUESTION: PermissionRule = { action: "question", resource: "*", effect: "deny" }
+const NO_SUBAGENT: PermissionRule = { action: "subagent", resource: "*", effect: "deny" }
+
+/** Test, typecheck, lint and build commands a developer/reviewer/QA may run without asking. */
+const TEST_BUILD_COMMANDS = [
+  "npm test",
+  "npm test *",
+  "npm run *",
+  "npm run-script *",
+  "pnpm test",
+  "pnpm test *",
+  "pnpm run *",
+  "yarn test",
+  "yarn test *",
+  "yarn run *",
+  "bun test",
+  "bun test *",
+  "bun run *",
+  "npx tsc*",
+  "npx eslint*",
+  "npx prettier --check *",
+  "npx vitest*",
+  "npx jest*",
+  "node --test",
+  "node --test *",
+  "pytest",
+  "pytest *",
+  "python -m pytest*",
+  "cargo test*",
+  "cargo check*",
+  "cargo build*",
+  "go test*",
+  "go build*",
+  "go vet*",
+]
+
+/** Read-only git commands plus the local branch/commit moves a developer owns. */
+const GIT_READ = [
+  "git status",
+  "git status *",
+  "git diff",
+  "git diff *",
+  "git log",
+  "git log *",
+  "git show",
+  "git show *",
+  "git rev-parse *",
+  "git ls-files*",
+  "git blame *",
+  "git merge-base *",
+  "git show-ref *",
+  "git remote -v",
+  "git branch",
+  "git branch --show-current",
+  "git branch --list*",
+  "git branch -a",
+  "git branch -vv",
+]
+const GIT_WRITE = ["git add *", "git commit *", "git checkout -b *", "git switch -c *"]
+const GIT_PUSH_DENY: PermissionRule[] = [
+  { action: "shell", resource: "git push", effect: "deny" },
+  { action: "shell", resource: "git push *", effect: "deny" },
+]
+
+/** QA may start the app's local dev server and drive Playwright from the shell. */
+const QA_SERVER_COMMANDS = [
+  "npm start",
+  "npm start *",
+  "npm run dev",
+  "npm run dev *",
+  "npm run preview",
+  "npm run preview *",
+  "npm run serve",
+  "npm run serve *",
+  "npx vite*",
+  "npx serve *",
+  "npx http-server *",
+]
+const PLAYWRIGHT_COMMANDS = [
+  "npx playwright test*",
+  "npx playwright show-trace *",
+  "npx playwright screenshot *",
+  "npx playwright codegen *",
+  "npx playwright open *",
+  "playwright test*",
+]
+
+function shellAllow(resources: string[]): PermissionRule[] {
+  const seen = new Set<string>()
+  const out: PermissionRule[] = []
+  for (const resource of resources) {
+    if (seen.has(resource)) continue
+    seen.add(resource)
+    out.push({ action: "shell", resource, effect: "allow" })
+  }
+  return out
+}
+
+/** Glob pattern for every path under a worktree root, using forward slashes. */
+export function worktreeEditPattern(worktreeRoot: string): string {
+  const norm = worktreeRoot.replace(/\\/g, "/").replace(/\/+$/, "")
+  return `${norm}/**`
+}
+
+function permissionsFor(role: RoleKey, config: CrewConfig, worktreeRoot?: string): PermissionRule[] {
+  const base: PermissionRule[] = [ASK_ALL, SKILL_ALLOW, UPDATE_ALLOW]
+  switch (role) {
+    case "researcher":
+      return [
+        ...base,
+        ...READ_ALLOWS,
+        { action: "webfetch", resource: "*", effect: "allow" },
+        { action: "websearch", resource: "*", effect: "allow" },
+        EDIT_DENY_ALL,
+        NO_QUESTION,
+        NO_SUBAGENT,
+      ]
+    case "developer":
+      // Last match wins (spike ruling R3): the wildcard deny comes BEFORE the
+      // worktree allow, so edits inside the worktree are allowed and every
+      // other edit is denied outright.
+      return [
+        ...base,
+        ...READ_ALLOWS,
+        EDIT_DENY_ALL,
+        ...(worktreeRoot ? [{ action: "edit", resource: worktreeEditPattern(worktreeRoot), effect: "allow" as const }] : []),
+        ...shellAllow([...TEST_BUILD_COMMANDS, ...GIT_READ, ...GIT_WRITE]),
+        ...GIT_PUSH_DENY,
+        NO_QUESTION,
+        NO_SUBAGENT,
+      ]
+    case "reviewer":
+      return [
+        ...base,
+        VERDICT_ALLOW,
+        ...READ_ALLOWS,
+        EDIT_DENY_ALL,
+        ...shellAllow([...TEST_BUILD_COMMANDS, ...GIT_READ]),
+        ...GIT_PUSH_DENY,
+        NO_QUESTION,
+        NO_SUBAGENT,
+      ]
+    case "qa":
+      return [
+        ...base,
+        VERDICT_ALLOW,
+        ...READ_ALLOWS,
+        EDIT_DENY_ALL,
+        ...shellAllow([...TEST_BUILD_COMMANDS, ...PLAYWRIGHT_COMMANDS, ...QA_SERVER_COMMANDS]),
+        ...GIT_PUSH_DENY,
+        ...(config.roles.qa.browser ? [{ action: "browser", resource: "*", effect: "allow" as const }] : []),
+        NO_QUESTION,
+        NO_SUBAGENT,
+      ]
+  }
+}
+
+/**
+ * Definitions for the four hidden role agents. `override` is reserved for
+ * registration policy (whether an existing agent with the same id may be
+ * replaced); the definitions themselves are identical either way.
+ * `options.worktreeRoot` scopes the developer's edit allow to a task worktree.
+ */
+export function roleAgentDefs(config: CrewConfig, override: boolean, options: RoleOptions = {}): RoleAgentDef[] {
+  void override
+  const roles: RoleKey[] = ["researcher", "developer", "reviewer", "qa"]
+  return roles.map((role) => ({
+    id: ROLE_IDS[role],
+    name: ROLE_META[role].name,
+    description: ROLE_META[role].description,
+    hidden: true as const,
+    mode: "subagent" as const,
+    system: rolePrompt(role, role === "researcher" ? config.roles.researcher.instructions : undefined),
+    color: ROLE_META[role].color,
+    permissions: permissionsFor(role, config, options.worktreeRoot),
+  }))
+}
+
+/** True when an existing agent looks like one Crew registered (hidden role agent with a @crew- prompt). */
+function isCrewOwned(agent: { hidden?: boolean; system?: string }): boolean {
+  return agent.hidden === true && typeof agent.system === "string" && agent.system.includes("@crew-")
+}
+
+/**
+ * Register (or refresh) the four hidden role agents in the host agent registry.
+ * Agents without our ids are untouched; an existing agent with one of our ids is
+ * refreshed only when it is Crew-owned (hidden, `@crew-` prompt), otherwise the
+ * user's own definition is preserved.
+ */
+export async function registerRoles(ctx: Plugin.Context, config: CrewConfig, options: RoleOptions = {}): Promise<void> {
+  const defs = roleAgentDefs(config, false, options)
+  await ctx.agent.transform((editor) => {
+    for (const def of defs) {
+      const existing = editor.get(def.id) as unknown as { hidden?: boolean; system?: string } | undefined
+      if (existing && !isCrewOwned(existing)) continue
+      editor.update(def.id, (agent) => {
+        const target = agent as unknown as Record<string, unknown>
+        target.name = def.name
+        target.description = def.description
+        target.mode = def.mode
+        target.hidden = def.hidden
+        target.color = def.color
+        target.system = def.system
+        target.permissions = def.permissions.map((r) => ({ ...r }))
+      })
+    }
+  })
+}
+
+export type ShipDelivery = "steer" | "queue"
+
+export interface ShipApi {
+  /** Deliver the raw `/ship` text for a session (the wiring builds the prompt and keeps the delivery). */
+  run(sessionID: string, text: string, delivery?: ShipDelivery): Promise<void>
+}
+
+/** Register the `/ship <task>` command; its execute hands the raw prompt text to `api.run`. */
+export async function registerShipCommand(ctx: Plugin.Context, api: ShipApi): Promise<void> {
+  await ctx.command.transform((editor) => {
+    editor.add({
+      name: "ship",
+      description: "Start the Crew workflow for a task: plan, dispatch workers, review, merge, QA and report",
+      execute: async (input) => {
+        const text = typeof input.prompt?.text === "string" ? input.prompt.text : ""
+        await api.run(String(input.sessionID), text, input.delivery)
+      },
+    })
+  })
+}

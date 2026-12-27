@@ -3,7 +3,10 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { Plugin } from "@opencode/plugin"
 import { fromContext, type CrewDeps } from "./crew/deps.ts"
+import { loadCrewConfig } from "./crew/config.ts"
 import { startObserver } from "./crew/observe.ts"
+import { shipPrompt } from "./crew/prompts.ts"
+import { registerRoles, registerShipCommand } from "./crew/roles.ts"
 import { createRoots, type Roots } from "./crew/roots.ts"
 import { SKILL_IDS, loadBundledSkills, registerSkills } from "./crew/skills.ts"
 import { registerRpc, type ActInput, type ActResult, type CrewRpcApi } from "./rpc.ts"
@@ -151,6 +154,25 @@ export default Plugin.define({
       }
     }
     myHub.skills = { registered: registeredSkills, missing: missingSkills }
+
+    // Hidden role agents (registered per location so project instructions and
+    // roles.qa.browser from that project's crew.json apply) and the /ship command.
+    const { config, errors: configErrors } = await loadCrewConfig(deps.readFile, ctx.location.directory)
+    for (const line of configErrors) deps.log.warn(`crew.json: ${line}`)
+    try {
+      await registerRoles(ctx, config)
+    } catch (err) {
+      deps.log.warn(`role agent registration failed: ${errorText(err)}`)
+    }
+    try {
+      await registerShipCommand(ctx, {
+        run: async (sessionID, text, delivery) => {
+          await ctx.session.prompt({ sessionID, text: shipPrompt(text), ...(delivery ? { delivery } : {}) })
+        },
+      })
+    } catch (err) {
+      deps.log.warn(`ship command registration failed: ${errorText(err)}`)
+    }
 
     const emitter: Emitter = {
       emit: (event, data) => reg.events.emit(event, data),
