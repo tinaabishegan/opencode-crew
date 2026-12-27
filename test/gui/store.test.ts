@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { createUiState, reduceUi } from "../../gui/lib/store.ts"
+import { createUiState, persistableUi, reduceUi, restoreUiState } from "../../gui/lib/store.ts"
 import type { CrewSnapshot } from "../../gui/lib/types.ts"
 
 function snap(version: number): CrewSnapshot {
@@ -113,4 +113,47 @@ test("snapshot, tabs, filter, query, closeDrawer, drawerHeight and modelsOpen up
   assert.equal(s.modelsOpen, true)
   s = reduceUi(s, { type: "modelsOpen", open: false })
   assert.equal(s.modelsOpen, false)
+})
+
+test("persistableUi/restoreUiState round-trip the plain slice and never persist the snapshot", () => {
+  let s = createUiState()
+  s = reduceUi(s, { type: "snapshot", snap: snap(1) })
+  s = reduceUi(s, { type: "select", id: "w1" })
+  s = reduceUi(s, { type: "toggleCollapse", id: "root" })
+  s = reduceUi(s, { type: "drawerHeight", height: 333 })
+  s = reduceUi(s, { type: "filter", filter: "needs" })
+  s = reduceUi(s, { type: "query", query: "retry" })
+  s = reduceUi(s, { type: "tab", tab: "feed" })
+  const p = persistableUi(s)
+  assert.equal("snapshot" in p, false)
+  const restored = restoreUiState(JSON.parse(JSON.stringify(p)))
+  assert.equal(restored.snapshot, null)
+  assert.equal(restored.selectedId, "w1")
+  assert.equal(restored.drawerOpen, true)
+  assert.deepEqual(restored.collapsed, ["root"])
+  assert.equal(restored.drawerHeight, 333)
+  assert.equal(restored.filter, "needs")
+  assert.equal(restored.query, "retry")
+  assert.equal(restored.tab, "feed")
+})
+
+test("restoreUiState tolerates junk and defaults invalid fields", () => {
+  assert.deepEqual(restoreUiState(undefined), createUiState())
+  assert.deepEqual(restoreUiState("nope"), createUiState())
+  const restored = restoreUiState({
+    tab: "bogus",
+    filter: "weird",
+    drawerHeight: -5,
+    collapsed: ["ok", 4, null],
+    drawerOpen: true,
+    selectedId: "",
+    query: 12,
+  })
+  assert.equal(restored.tab, "overview")
+  assert.equal(restored.filter, "all")
+  assert.equal(restored.drawerHeight, createUiState().drawerHeight)
+  assert.deepEqual(restored.collapsed, ["ok"])
+  assert.equal(restored.drawerOpen, false)
+  assert.equal(restored.selectedId, null)
+  assert.equal(restored.query, "")
 })

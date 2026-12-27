@@ -1,4 +1,4 @@
-import type { AgentNode, AgentState, CrewSnapshot, CrewTask } from "./types.ts"
+import type { AgentNode, AgentState, CrewSnapshot, CrewTask, FeedEntry } from "./types.ts"
 
 /**
  * Pure selectors feeding the Crew panel. No host or ambient types here so the
@@ -228,6 +228,64 @@ export function pipelineColumns(tasks: CrewTask[]): PipelineColumn[] {
     }
   }
   return cols
+}
+
+export type DrawerAction = "open_chat" | "stop" | "copy_id" | "copy_worktree" | "retry" | "abandon"
+
+export interface DrawerModel {
+  agent: AgentNode
+  feed: FeedEntry[]
+  title: string
+  subtitle: string
+  actions: DrawerAction[]
+}
+
+const DRAWER_FEED_LIMIT = 20
+
+/** Model for the in-place detail drawer; null when nothing (or an unknown agent) is selected. */
+export function drawerModel(snap: CrewSnapshot, selectedId: string | null): DrawerModel | null {
+  if (!selectedId) return null
+  const agent = snap.agents.find((a) => a.sessionID === selectedId)
+  if (!agent) return null
+  const feed = snap.feed
+    .filter((f) => f.sessionID === agent.sessionID)
+    .slice()
+    .sort((a, b) => b.at - a.at)
+    .slice(0, DRAWER_FEED_LIMIT)
+
+  const task =
+    snap.tasks.find((t) => t.workerSessionID === agent.sessionID) ??
+    (agent.taskID ? snap.tasks.find((t) => t.id === agent.taskID) : undefined)
+
+  const actions: DrawerAction[] = ["open_chat", "stop", "copy_id"]
+  if (agent.worktree) actions.push("copy_worktree")
+  if (task && (task.health === "stalled" || task.stage === "failed")) {
+    actions.push("retry", "abandon")
+  }
+  const subtitle = `${roleWord(agent.role)} · ${stateLabel(agent.state, agent.waitingOn)}`
+  return { agent, feed, title: agent.name, subtitle, actions }
+}
+
+function roleWord(role: AgentNode["role"]): string {
+  return role === "qa" ? "QA" : role
+}
+
+/** Tool calls per minute for one agent across the last `minutes`, oldest bucket first, newest last. */
+export function toolCallsPerMinute(feed: FeedEntry[], sessionID: string, now: number, minutes = 12): number[] {
+  const n = Math.max(1, Math.floor(minutes))
+  const buckets = new Array<number>(n).fill(0)
+  for (const f of feed) {
+    if (f.sessionID !== sessionID || f.kind !== "tool") continue
+    const age = now - f.at
+    if (age < 0) {
+      buckets[n - 1] += 1
+      continue
+    }
+    const idx = Math.floor(age / 60_000)
+    if (idx >= n) continue
+    buckets[n - 1 - idx] += 1
+  }
+  return buckets
 }
 
 /** Human-friendly agent name for an agent state, including a waiting-on qualifier. */

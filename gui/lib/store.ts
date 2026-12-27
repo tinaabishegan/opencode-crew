@@ -48,6 +48,67 @@ export function createUiState(): UiState {
   }
 }
 
+/** The plain-data slice of UiState persisted per session in the host Store. */
+export interface PersistedUi {
+  tab: UiTab
+  selectedId: string | null
+  drawerOpen: boolean
+  drawerHeight: number
+  filter: UiFilter
+  query: string
+  collapsed: string[]
+  modelsOpen: boolean
+}
+
+export const DEFAULT_PERSISTED_UI: PersistedUi = Object.freeze({
+  tab: "overview",
+  selectedId: null,
+  drawerOpen: false,
+  drawerHeight: DEFAULT_DRAWER_HEIGHT,
+  filter: "all",
+  query: "",
+  collapsed: [],
+  modelsOpen: false,
+})
+
+export function persistableUi(state: UiState): PersistedUi {
+  return {
+    tab: state.tab,
+    selectedId: state.selectedId,
+    drawerOpen: state.drawerOpen,
+    drawerHeight: state.drawerHeight,
+    filter: state.filter,
+    query: state.query,
+    collapsed: [...state.collapsed],
+    modelsOpen: state.modelsOpen,
+  }
+}
+
+const UI_TABS: UiTab[] = ["overview", "timeline", "feed"]
+const UI_FILTERS: UiFilter[] = ["all", "working", "needs", "done"]
+
+/** Rebuild UiState from an untyped stored value; invalid fields fall back to defaults. */
+export function restoreUiState(saved: unknown): UiState {
+  const base = createUiState()
+  if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return base
+  const s = saved as Record<string, unknown>
+  const selectedId = typeof s.selectedId === "string" && s.selectedId.length > 0 ? s.selectedId : null
+  return {
+    ...base,
+    tab: typeof s.tab === "string" && (UI_TABS as string[]).includes(s.tab) ? (s.tab as UiTab) : base.tab,
+    selectedId,
+    drawerOpen: s.drawerOpen === true && selectedId !== null,
+    drawerHeight:
+      typeof s.drawerHeight === "number" && Number.isFinite(s.drawerHeight) && s.drawerHeight > 0
+        ? Math.round(s.drawerHeight)
+        : base.drawerHeight,
+    filter: typeof s.filter === "string" && (UI_FILTERS as string[]).includes(s.filter) ? (s.filter as UiFilter) : base.filter,
+    query: typeof s.query === "string" ? s.query : base.query,
+    collapsed: Array.isArray(s.collapsed) ? s.collapsed.filter((x): x is string => typeof x === "string") : [],
+    modelsOpen: s.modelsOpen === true,
+  }
+}
+
 export function reduceUi(state: UiState, action: UiAction): UiState {
   switch (action.type) {
     case "snapshot":

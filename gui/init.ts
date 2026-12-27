@@ -1,6 +1,14 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
-import { createUiState, reduceUi, type UiAction, type UiState } from "./lib/store.ts"
+import {
+  DEFAULT_PERSISTED_UI,
+  persistableUi,
+  reduceUi,
+  restoreUiState,
+  type PersistedUi,
+  type UiAction,
+  type UiState,
+} from "./lib/store.ts"
 import type { ActInput, ActResult, CrewSnapshot } from "./lib/types.ts"
 import { renderOverview } from "./view/Overview.ts"
 
@@ -28,14 +36,17 @@ export default plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server")
   const Layout = ctx.GetService("Layout")
   const Tabs = ctx.GetService("Tabs")
+  const Store = ctx.GetService("Store")
+  const System = ctx.GetService("System")
   const changed = ctx.CreateSignal<[]>()
   const panels = new Map<string, PanelState>()
+  const uiStore = Store.SessionValue<PersistedUi>("crew.ui", DEFAULT_PERSISTED_UI)
 
   const stateFor = (sessionId: string): PanelState => {
     let st = panels.get(sessionId)
     if (!st) {
       st = {
-        ui: createUiState(),
+        ui: restoreUiState(uiStore.Get(sessionId)),
         error: null,
         fetched: false,
         inFlight: false,
@@ -169,8 +180,11 @@ export default plugin.defineWindow((ctx) => {
         loading: st.inFlight,
         error: st.error,
         reducedMotion: view.reducedMotion,
+        panelHeight: props.height,
         onAction: (action: UiAction) => {
           st.ui = reduceUi(st.ui, action)
+          // Persist the plain slice per session (never the snapshot).
+          uiStore.Set(sessionId, persistableUi(st.ui))
           changed.Fire()
         },
         onAct: (input) => {
@@ -178,6 +192,12 @@ export default plugin.defineWindow((ctx) => {
         },
         onOpenSession: (sid) => {
           Tabs.Open({ sessionId: sid })
+        },
+        onOpenChat: (sid) => {
+          Tabs.Open({ sessionId: sid })
+        },
+        onCopy: (text) => {
+          if (text) System.CopyText(text)
         },
         onOpenConfig: (need) => {
           Tabs.Open({ sessionId: need.sessionID })

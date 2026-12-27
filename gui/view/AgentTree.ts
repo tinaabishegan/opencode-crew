@@ -90,9 +90,10 @@ function renderRow(view: View, row: TreeRow, p: AgentTreeProps): UiNode {
   const indent = Math.min(row.depth, MAX_DEPTH) * 12
   const blockedOnUser = a.state === "blocked" && a.waitingOn === "user"
 
-  const header: UiNode = ui.row(
+  const mainClickable = ui.row(
     {
-      key: `hdr-${a.sessionID}`,
+      key: `main-${a.sessionID}`,
+      grow: 1,
       align: "center",
       gap: 6,
       cursor: "pointer",
@@ -126,26 +127,52 @@ function renderRow(view: View, row: TreeRow, p: AgentTreeProps): UiNode {
         }),
       ]),
       ...(elapsed ? [ui.text(elapsed, { size: 11, color: "text-weak", mono: true, tabular: true })] : []),
-      ...(row.hasChildren
-        ? [
-            ui.box(
-              {
-                key: `toggle-${a.sessionID}`,
-                pad: 2,
-                px: 4,
-                radius: 4,
-                cursor: "pointer",
-                hover: "surface-hover",
-                onPress: view.Handler(() => p.onToggleCollapse(a.sessionID)),
-                role: "button",
-                label: collapsedHere ? "Expand children" : "Collapse children",
-              },
-              [ui.text(collapsedHere ? "▸" : "▾", { size: 12, color: "text-weak" })],
-            ),
-          ]
+      ...(selected
+        ? [ui.text("▸", { size: 11, color: "accent", shrink: true, help: "Detail open" })]
         : []),
     ],
   )
+
+  const header: UiNode = ui.row({ key: `hdr-${a.sessionID}`, align: "center", gap: 4 }, [
+    mainClickable,
+    ...(row.hasChildren
+      ? [
+          ui.box(
+            {
+              key: `toggle-${a.sessionID}`,
+              pad: 2,
+              px: 4,
+              radius: 4,
+              cursor: "pointer",
+              hover: "surface-hover",
+              onPress: view.Handler(() => p.onToggleCollapse(a.sessionID)),
+              role: "button",
+              label: collapsedHere ? "Expand children" : "Collapse children",
+            },
+            [ui.text(collapsedHere ? "▸" : "▾", { size: 12, color: "text-weak" })],
+          ),
+        ]
+      : []),
+    ...(selected
+      ? [
+          ui.box(
+            {
+              key: `close-${a.sessionID}`,
+              pad: 2,
+              px: 4,
+              radius: 4,
+              cursor: "pointer",
+              hover: "surface-hover",
+              onPress: view.Handler(() => p.onSelect(a.sessionID)),
+              role: "button",
+              label: "Close detail",
+              help: "Close detail",
+            },
+            [ui.text("×", { size: 12, color: "text-weak" })],
+          ),
+        ]
+      : []),
+  ])
 
   const presence = a.presence?.text?.trim()
   const activityFull = a.activity || stateText
