@@ -5,7 +5,7 @@ import { Plugin } from "@opencode/plugin"
 import { fromContext, type CrewDeps } from "./crew/deps.ts"
 import { loadCrewConfig } from "./crew/config.ts"
 import { createEngine, ROLE_KEYS, type CrewEngine } from "./crew/engine.ts"
-import { startObserver } from "./crew/observe.ts"
+import { startObserver, engineHandlers } from "./crew/observe.ts"
 import { shipPrompt } from "./crew/prompts.ts"
 import { registerRoles, registerShipCommand } from "./crew/roles.ts"
 import { createRoots, type Roots } from "./crew/roots.ts"
@@ -136,7 +136,7 @@ function createHub(deps: CrewDeps): Hub {
   deps.publish = async (event, data) => {
     await hub.emit(event, data ?? {})
   }
-  hub.stopObserver = startObserver(deps, roots, {})
+  hub.stopObserver = startObserver(deps, roots, engineHandlers(hub.engine))
   return hub
 }
 
@@ -225,6 +225,11 @@ export default Plugin.define({
           // ignore
         }
         myHub.stopObserver = null
+        try {
+          myHub.engine.dispose()
+        } catch {
+          // ignore
+        }
         if (store[HUB_KEY] === myHub) delete store[HUB_KEY]
       }
     }

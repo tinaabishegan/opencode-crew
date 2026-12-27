@@ -1,11 +1,13 @@
+import { askWakeText } from "./asks.ts"
 import { DEFAULT_CONFIG, loadCrewConfig } from "./config.ts"
 import { oneLine } from "./describe.ts"
+import { createWakeQueue, wakeCoordinator } from "./messages.ts"
 import { resolveModel, validateModel } from "./models.ts"
-import { setPresence, type RootState } from "./state.ts"
+import { addAsk, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
 import type { CrewDeps } from "./deps.ts"
 import type { Roots } from "./roots.ts"
 import type { ActResult } from "../rpc.ts"
-import type { CrewConfig, ModelRef, RoleKey, RoleModel } from "./types.ts"
+import type { CrewConfig, CrewEvent, ModelRef, PendingAsk, RoleKey, RoleModel } from "./types.ts"
 
 /**
  * Crew workflow engine: the only place that mutates a root on behalf of a tool
@@ -70,6 +72,19 @@ export interface SetModelInput {
   model: string
 }
 
+export interface DecideInput {
+  requestID?: string
+  formID?: string
+  decision: "allow" | "deny" | "answer"
+  answer?: Record<string, unknown>
+  message?: string
+}
+
+export interface DecideResult {
+  ok: boolean
+  error?: string
+}
+
 export interface CrewEngine {
   /** Set an agent's agent-written presence headline (`crew_update`). */
   presence(root: RootState, sessionID: string, note: string, now: number): Promise<boolean>
@@ -81,6 +96,20 @@ export interface CrewEngine {
   model(sessionID: string, input: unknown): Promise<ToolOutcome>
   /** Effective models for a root using its current project config and coordinator model. */
   modelsFor(root: RootState): Promise<Record<RoleKey, RoleModel>>
+  /** A worker permission ask or question arrived: record it and wake the coordinator (coalesced). */
+  onWorkerAsk(root: RootState, ask: PendingAsk): Promise<void>
+  /** A worker's permission/form was settled outside `crew_decide` (e.g. answered in its tab). */
+  onAskReplied(root: RootState, ev: CrewEvent): Promise<void>
+  /** Answer a worker's pending ask: permission allow/deny or question answer. */
+  decide(root: RootState, input: DecideInput): Promise<DecideResult>
+  /** `crew_decide` tool: coordinator-only wrapper that resolves the calling root. */
+  decideFor(sessionID: string, input: unknown): Promise<ToolOutcome>
+  /** Send one synthetic wake-up message to the coordinator (retries once, logs failures). */
+  wake(root: RootState, text: string): Promise<void>
+  /** Flush queued coordinator wakes now (one root, or all); tests and shutdown. */
+  flushWakes(rootID?: string): Promise<void>
+  /** Drop queued wakes and timers (hub teardown). */
+  dispose(): void
 }
 
 export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
@@ -111,6 +140,16 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
 
   // Snapshots refresh the per-root model table through this hook.
   roots.resolveModels = modelsFor
+
+  const wakes = createWakeQueue(deps)
+  // Ask ids already announced to the coordinator, so a redelivered ask event
+  // does not wake it twice.
+  const wokenAsks = new Set<string>()
+  // Ask ids currently being answered by decide(): a permission.replied /
+  // form.replied event for one of these must not wake the coordinator.
+  const inFlightDecisions = new Set<string>()
+  const str = (v: unknown): string | undefined => (typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined)
+  const errText = (err: unknown): string => (err instanceof Error ? err.message : String(err))
 
   const presence: CrewEngine["presence"] = async (root, sessionID, note, now) => {
     const changed = setPresence(root, sessionID, note, now)
@@ -208,5 +247,135 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     }
   }
 
-  return { presence, setModel, update, model, modelsFor }
+  const onWorkerAsk: CrewEngine["onWorkerAsk"] = async (root, ask) => {
+    const existing = root.asks.some((a) => a.id === ask.id)
+    if (existing) {
+      // The observer's reducer added it already; just keep the count in sync.
+      refreshPendingAsks(root)
+    } else {
+      addAsk(root, ask)
+      await roots.persist(root)
+      await roots.publish(root, false)
+    }
+    const wakeKey = `${root.rootID}\u0000${ask.id}`
+    if (wokenAsks.has(wakeKey)) return
+    wokenAsks.add(wakeKey)
+    wakes.queue(root.rootID, askWakeText(ask))
+  }
+
+  const onAskReplied: CrewEngine["onAskReplied"] = async (root, ev) => {
+    const d = isObj(ev.data) ? ev.data : {}
+    if (ev.type === "permission.replied") {
+      const requestID = str(d.requestID) ?? str(d.requestId) ?? str(d.id)
+      if (!requestID || inFlightDecisions.has(`perm:${requestID}`)) return
+      // The host's permission.replied carries `reply` ("once" | "always" | "reject").
+      const decision = str(d.reply) ?? str(d.decision)
+      wakes.queue(
+        root.rootID,
+        `Crew: the permission request "${requestID}" for a worker was answered${decision ? ` (${decision})` : ""}; the worker continues. No action needed unless you were about to decide it.`,
+      )
+      return
+    }
+    if (ev.type === "form.replied" || ev.type === "form.cancelled") {
+      const formID = str(d.formID) ?? str(d.formId) ?? str(d.id)
+      if (!formID || inFlightDecisions.has(`form:${formID}`)) return
+      let answerText = ""
+      if (ev.type === "form.replied" && d.answer !== undefined) {
+        try {
+          answerText = oneLine(JSON.stringify(d.answer), 300)
+        } catch {
+          answerText = oneLine(String(d.answer), 300)
+        }
+      }
+      const what = ev.type === "form.cancelled" ? "was cancelled" : `was answered${answerText ? `: ${answerText}` : ""}`
+      wakes.queue(root.rootID, `Crew: the question "${formID}" for a worker ${what}; the worker continues. No action needed unless you were about to answer it.`)
+    }
+  }
+
+  const decide: CrewEngine["decide"] = async (root, input) => {
+    const requestID = str(input?.requestID)
+    const formID = str(input?.formID)
+    const decision = input?.decision
+    if (!requestID && !formID) return { ok: false, error: "crew_decide needs a requestID (permission) or a formID (question)" }
+    if (decision !== "allow" && decision !== "deny" && decision !== "answer") {
+      return { ok: false, error: 'decision must be "allow", "deny" or "answer"' }
+    }
+    const ask = requestID
+      ? root.asks.find((a) => a.requestID === requestID || a.id === `perm:${requestID}`)
+      : root.asks.find((a) => a.formID === formID || a.id === `form:${formID}`)
+    if (!ask) {
+      const what = requestID ? `requestID "${requestID}"` : `formID "${formID}"`
+      return { ok: false, error: `${what} is not a pending ask — it may already have been answered` }
+    }
+    if (ask.escalated) return { ok: false, error: "already escalated — answer in the panel or wait" }
+    if (ask.kind === "permission" && decision === "answer") return { ok: false, error: 'a permission ask needs decision "allow" or "deny"' }
+    if (ask.kind === "question" && decision !== "answer") return { ok: false, error: 'a question ask needs decision "answer" with an answer object' }
+    if (inFlightDecisions.has(ask.id)) return { ok: false, error: "that ask is already being answered" }
+    inFlightDecisions.add(ask.id)
+    try {
+      if (ask.kind === "permission") {
+        const request = ask.requestID ?? requestID!
+        const message = typeof input.message === "string" && input.message.trim().length > 0 ? input.message : undefined
+        await deps.permissions.reply(ask.sessionID, request, decision === "allow" ? "once" : "reject", message)
+      } else {
+        const form = ask.formID ?? formID!
+        const answer = isObj(input.answer) ? input.answer : {}
+        await deps.sessions.forms.reply({ sessionID: ask.sessionID, formID: form, answer })
+      }
+      const settled = settleAsk(root, ask.id, deps.now())
+      if (settled) {
+        await roots.persist(root)
+        await roots.publish(root, false)
+      }
+      return { ok: true }
+    } catch (err) {
+      return { ok: false, error: `could not answer the ask: ${errText(err)}` }
+    } finally {
+      inFlightDecisions.delete(ask.id)
+    }
+  }
+
+  const decideFor: CrewEngine["decideFor"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return {
+        ok: false,
+        content: "crew_decide is the coordinator's decision tool: only the coordinator session can answer a worker's ask.",
+      }
+    }
+    const requestID = str(input.requestID)
+    const formID = str(input.formID)
+    const decision = typeof input.decision === "string" ? input.decision.trim() : ""
+    const res = await decide(root, {
+      ...(requestID ? { requestID } : {}),
+      ...(formID ? { formID } : {}),
+      decision: decision as DecideInput["decision"],
+      ...(isObj(input.answer) ? { answer: input.answer } : {}),
+      ...(typeof input.message === "string" && input.message.trim().length > 0 ? { message: input.message } : {}),
+    })
+    if (!res.ok) return { ok: false, content: res.error ?? "Could not answer the ask." }
+    const what = requestID ? `requestID "${requestID}"` : `formID "${formID}"`
+    const how = decision === "allow" ? "allowed once" : decision === "deny" ? "denied" : "answered"
+    return { ok: true, content: `Worker ask ${what} ${how}; the worker continues.` }
+  }
+
+  const wake: CrewEngine["wake"] = async (root, text) => {
+    await wakeCoordinator(deps, root.rootID, text)
+  }
+
+  return {
+    presence,
+    setModel,
+    update,
+    model,
+    modelsFor,
+    onWorkerAsk,
+    onAskReplied,
+    decide,
+    decideFor,
+    wake,
+    flushWakes: (rootID) => wakes.flush(rootID),
+    dispose: () => wakes.dispose(),
+  }
 }

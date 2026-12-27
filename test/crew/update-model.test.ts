@@ -175,10 +175,10 @@ test("registerTools sets the crew namespace and registers tools with codemode:fa
   }
   const { engine } = setup()
   const defs = crewToolDefs(engine)
-  assert.deepEqual(defs.map((d) => d.name).sort(), ["model", "update"])
+  assert.deepEqual(defs.map((d) => d.name).sort(), ["decide", "model", "update"])
   await registerTools(ctx as unknown as Plugin.Context, defs)
   assert.deepEqual(namespace, { name: "crew", description: "Crew orchestration and mission control" })
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 3)
   for (const c of calls) {
     assert.deepEqual(c.options, { namespace: "crew", codemode: false })
     assert.equal(typeof c.description, "string")

@@ -780,10 +780,15 @@ function onTextEnded(root: RootState, d: Obj, now: number): boolean {
 // Permissions, forms, asks and needs
 // ---------------------------------------------------------------------------
 
-function permTarget(action: string, resources: string[]): string {
+/** Plain-language phrase for a permission request, shared with asks.ts. */
+export function permissionTarget(action: string, resources: string[]): string {
   const res = resources.join(", ")
   if (action === "shell" || action === "bash") return res ? `run ${res}` : "run a command"
   return res ? `${action} ${res}` : action
+}
+
+function permTarget(action: string, resources: string[]): string {
+  return permissionTarget(action, resources)
 }
 
 function hasOpenBlock(root: RootState, sid: string): boolean {

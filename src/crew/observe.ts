@@ -1,5 +1,7 @@
 import { applyEvent, type RootState } from "./state.ts"
+import { askFromForm, askFromPermission } from "./asks.ts"
 import type { CrewDeps, SessionRecord } from "./deps.ts"
+import type { CrewEngine } from "./engine.ts"
 import type { Roots } from "./roots.ts"
 import type { CrewEvent } from "./types.ts"
 
@@ -14,8 +16,40 @@ export type SessionOutcome = "succeeded" | "failed" | "interrupted"
 
 export interface ObserveHandlers {
   onEvent?(root: RootState, ev: CrewEvent): void
+  /** A worker's permission ask or question arrived (permission.asked / form.created on a non-root session). */
   onAsk?(root: RootState, ev: CrewEvent): void
+  /** A worker's permission/form was settled by the host (permission.replied / form.replied / form.cancelled). */
+  onAskReplied?(root: RootState, ev: CrewEvent): void
   onSessionEnd?(root: RootState, sessionID: string, outcome: SessionOutcome): void
+}
+
+/**
+ * The observer handlers that route worker asks into the workflow engine: asks
+ * become pending coordinator decisions (waking the coordinator, never the
+ * human), and replies the engine did not send itself (e.g. the worker's form
+ * answered in its own tab) wake the coordinator with the answer.
+ */
+export function engineHandlers(engine: CrewEngine): ObserveHandlers {
+  const warn = (what: string) => (err: unknown) => {
+    try {
+      console.warn(`[crew] ${what} failed: ${err instanceof Error ? err.message : String(err)}`)
+    } catch {
+      // ignore
+    }
+  }
+  return {
+    onAsk: (root, ev) => {
+      const sid = isObj(ev.data) ? str(ev.data.sessionID) : undefined
+      const agent = sid ? root.agents.get(sid) : undefined
+      if (!agent) return
+      const ask = ev.type === "form.created" ? askFromForm(ev, agent) : askFromPermission(ev, agent)
+      if (!ask) return
+      void engine.onWorkerAsk(root, ask).catch(warn("onWorkerAsk"))
+    },
+    onAskReplied: (root, ev) => {
+      void engine.onAskReplied(root, ev).catch(warn("onAskReplied"))
+    },
+  }
 }
 
 export const OBSERVED_EVENT_TYPES: readonly string[] = [
@@ -212,6 +246,13 @@ export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHan
             handlers.onAsk?.(root, ev)
           } catch (err) {
             warn(`onAsk handler failed: ${String(err)}`)
+          }
+        }
+        if ((ev.type === "permission.replied" || ev.type === "form.replied" || ev.type === "form.cancelled") && sid && sid !== root.rootID) {
+          try {
+            handlers.onAskReplied?.(root, ev)
+          } catch (err) {
+            warn(`onAskReplied handler failed: ${String(err)}`)
           }
         }
         if (sid && (ev.type === "session.execution.succeeded" || ev.type === "session.execution.failed" || ev.type === "session.execution.interrupted")) {

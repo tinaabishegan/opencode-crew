@@ -82,6 +82,36 @@ const MODEL_SCHEMA = {
   additionalProperties: false,
 } as const
 
+const DECIDE_SCHEMA = {
+  type: "object",
+  properties: {
+    requestID: {
+      type: "string",
+      description: "The permission request's id from the wake-up message (for a permission ask).",
+    },
+    formID: {
+      type: "string",
+      description: "The question form's id from the wake-up message (for a question ask).",
+    },
+    decision: {
+      type: "string",
+      enum: ["allow", "deny", "answer"],
+      description: 'Permission asks: "allow" (reply once) or "deny". Question asks: "answer" with answer.',
+    },
+    answer: {
+      type: "object",
+      additionalProperties: true,
+      description: 'For decision "answer": an object keyed by the form field keys, e.g. { "env": "staging" }.',
+    },
+    message: {
+      type: "string",
+      description: "Optional note shown to the worker when denying a permission ask.",
+    },
+  },
+  required: ["decision"],
+  additionalProperties: false,
+} as const
+
 export function crewUpdateTool(engine: CrewEngine): ToolDef {
   return {
     name: "update",
@@ -102,7 +132,17 @@ export function crewModelTool(engine: CrewEngine): ToolDef {
   }
 }
 
+export function crewDecideTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "decide",
+    description:
+      'Coordinator: answer a worker\'s pending ask that was routed to you. Permission asks: decision "allow" replies once so the worker continues, "deny" rejects it (optional message). Question asks: decision "answer" with an answer object keyed by the form field keys. Refuses when the ask is no longer pending or was already escalated to the human. Bring a decision you cannot make to the human with crew_escalate instead.',
+    input: DECIDE_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.decideFor(context.sessionID, input),
+  }
+}
+
 /** Every Crew tool for the current build; later tasks extend this list. */
 export function crewToolDefs(engine: CrewEngine): ToolDef[] {
-  return [crewUpdateTool(engine), crewModelTool(engine)]
+  return [crewUpdateTool(engine), crewModelTool(engine), crewDecideTool(engine)]
 }
