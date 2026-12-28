@@ -73,6 +73,13 @@ test("crew_dispatch with taskID names it", () => {
   assert.equal(describeTool("crew_dispatch", { title: "retry fix", taskID: "T-3", label: "api-tests" }), "Dispatched @api-tests (T-3) for retry fix")
 })
 
+test("crew_plan summarises the heading and task count", () => {
+  assert.equal(describeTool("crew_plan", { heading: "I'll fix auth", tasks: [{}, {}] }), "Planning 2 tasks: I'll fix auth")
+  assert.equal(describeTool("crew_plan", { tasks: [{}] }), "Planning 1 task")
+  assert.equal(describeTool("crew_plan", { heading: "I'll fix auth" }), "Planning: I'll fix auth")
+  assert.equal(describeTool("crew_plan", {}), "Planning the work")
+})
+
 test("firstSentence", () => {
   assert.equal(firstSentence("Fixed the retry. Also added tests."), "Fixed the retry.")
   assert.equal(firstSentence("  Is it   fixed?  Yes!"), "Is it fixed?")

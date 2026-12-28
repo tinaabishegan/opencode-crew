@@ -107,6 +107,13 @@ export function describeTool(tool: string, input: unknown, progressMessage?: str
       const done = input.todos.filter((t) => isObj(t) && t.status === "completed").length
       return `Updating the plan (${done}/${input.todos.length} done)`
     }
+    case "crew_plan": {
+      const heading = str(input.heading)
+      const n = Array.isArray(input.tasks) ? input.tasks.length : 0
+      if (n > 0 && heading) return `Planning ${n} task${n === 1 ? "" : "s"}: ${oneLine(heading)}`
+      if (n > 0) return `Planning ${n} task${n === 1 ? "" : "s"}`
+      return heading ? `Planning: ${oneLine(heading)}` : "Planning the work"
+    }
     case "crew_dispatch": {
       const title = str(input.title)
       const taskID = str(input.taskID)

@@ -37,6 +37,13 @@ export function newTask(input: NewTaskInput): CrewTask {
   }
 }
 
+/** A planned task shown in the panel's checklist before it is dispatched. */
+export function newPlannedTask(input: NewTaskInput): CrewTask {
+  const task = newTask(input)
+  task.stage = "queued"
+  return task
+}
+
 /** Next task id for a root: `T-<max numeric + 1>`, starting at T-1. */
 export function nextTaskID(tasks: CrewTask[]): string {
   let max = 0
@@ -159,6 +166,8 @@ export function canMerge(task: CrewTask): MergeGate {
   switch (task.stage) {
     case "review_passed":
       return { ok: true }
+    case "queued":
+      return { ok: false, reason: "it is still queued — dispatch it with crew_dispatch({ taskID }) first" }
     case "building":
       return { ok: false, reason: "its review has not passed yet (stage building)" }
     case "reviewing":

@@ -193,7 +193,8 @@ test("replayed event ids are ignored (dedupe per root)", async () => {
     await tick(30)
     assert.equal(seen.filter((id) => id === "same-id").length, 1)
     const root = roots.get("r")!
-    assert.equal(root.feed.filter((f) => f.text === "started working").length, 1)
+    assert.equal(root.segments.get("r")?.length ?? 0, 1, "replayed start opens one work segment")
+    assert.ok(!root.feed.some((f) => f.text === "started working"), "start is not feed noise")
   } finally {
     stop()
   }

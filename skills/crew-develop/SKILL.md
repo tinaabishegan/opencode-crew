@@ -92,14 +92,12 @@ Read `references/swarm.md` before your first swarm. The short version:
 
 ## Presence with crew_update
 
-Milestones: call `crew_update` when you start, when you find the cause or change plan, at a milestone, when blocked, when you finish — never on a timer. Use one plain
-sentence of at most 140 characters: what you are doing or what you just
-learned, not a log. `crew_update({ note })` is ignored when it repeats your
-last note and is never a substitute for doing the work — the panel works
+Milestones only: call `crew_update` when the picture meaningfully changes - you found the cause, changed plan, reached a real milestone, are blocked, or finished. Never for routine steps, tool calls or starting/finishing chit-chat, and never on a timer. Use one plain sentence of at most 140 characters: what you are doing or what you just learned, not a log. `crew_update({ note })` is ignored when it repeats your
+last note and is never a substitute for doing the work - the panel works
 without it.
 
 Good: "Reproduced the timeout: the store refresh drops the queued signal."
-Bad: "Step 3/7 done" or a note every minute while thinking.
+Bad: "Step 3/7 done", "Starting work", or a note every minute while thinking.
 
 ## Asking and escalation
 

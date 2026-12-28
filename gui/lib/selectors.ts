@@ -1,4 +1,5 @@
 import type { AgentNode, AgentState, CrewSnapshot, CrewTask, FeedEntry, Need, RoleModel } from "./types.ts"
+import { agentLabel } from "./plan.ts"
 
 /**
  * Pure selectors feeding the Crew panel. No host or ambient types here so the
@@ -255,6 +256,10 @@ export function pipelineColumns(tasks: CrewTask[]): PipelineColumn[] {
         clickable,
       })
     }
+    if (task.stage === "queued") {
+      add("plan", "○", false)
+      continue
+    }
     add("plan", "✓", canClick)
     if (task.stage === "failed") {
       add(failedStage(task), "✕", canClick)
@@ -322,7 +327,7 @@ export function drawerModel(snap: CrewSnapshot, selectedId: string | null): Draw
     actions.push("retry", "abandon")
   }
   const subtitle = `${roleWord(agent.role)} · ${stateLabel(agent.state, agent.waitingOn)}`
-  return { agent, feed, title: agent.name, subtitle, actions }
+  return { agent, feed, title: agentLabel(agent, snap), subtitle, actions }
 }
 
 function roleWord(role: AgentNode["role"]): string {

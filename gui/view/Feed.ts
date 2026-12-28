@@ -2,6 +2,7 @@ import ui from "@opencode/ui"
 import type { CrewSnapshot, FeedEntry, FeedKind } from "../lib/types.ts"
 import type { FeedKindFilter } from "../lib/store.ts"
 import { FEED_KINDS, feedFor, formatAgo } from "../lib/feed.ts"
+import { feedEntryLabel } from "../lib/plan.ts"
 
 /**
  * Feed tab: reverse-chronological plain-language entries (newest at top) in a
@@ -73,6 +74,7 @@ function renderEntry(view: View, entry: FeedEntry, p: FeedProps): UiNode {
   const sid = entry.sessionID
   const clickable = typeof sid === "string" && sid.length > 0
   const isUpdate = entry.kind === "update"
+  const who = feedEntryLabel(entry, p.snap)
   return ui.col(
     {
       key: `feed-entry-${entry.id}`,
@@ -89,12 +91,12 @@ function renderEntry(view: View, entry: FeedEntry, p: FeedProps): UiNode {
       hover: clickable ? "surface-hover" : undefined,
       onPress: clickable ? view.Handler(() => p.onSelectAgent(sid)) : undefined,
       role: clickable ? "button" : "none",
-      label: `${entry.agentName}: ${entry.text}`,
+      label: `${who}: ${entry.text}`,
     },
     [
       ui.row({ align: "center", gap: 5 }, [
         ui.icon(m.icon, { size: 11, color: m.color }),
-        ui.badge({ text: entry.agentName, variant: "subtle" }),
+        ui.badge({ text: who, variant: "subtle" }),
         ui.text(m.label.toUpperCase(), {
           size: 9,
           weight: "semibold",

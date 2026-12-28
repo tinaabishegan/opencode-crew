@@ -25,12 +25,17 @@ standard you hold workers, reviewers and QA to.
    dispatching anything. Use a researcher first when facts are unknown or
    broad; researchers run read-only in the main checkout and do not count
    against worktree limits. Do not dispatch a vague "fix everything" worker.
-2. **Split.** Cut the work into tasks that can land independently. Give every
-   worktree task (developer or devops) a `files` claim that does not overlap
-   another active task; `crew_dispatch` refuses overlaps and names the
-   conflicting task. Keep each task small enough for one review round. If two
-   tasks are tightly coupled, either sequence them or make one task own both
-   sides.
+2. **Split and publish the plan.** Cut the work into tasks that can land
+   independently. Give every worktree task (developer or devops) a `files`
+   claim that does not overlap another active task; `crew_dispatch` refuses
+   overlaps and names the conflicting task. Keep each task small enough for one
+   review round. If two tasks are tightly coupled, either sequence them or make
+   one task own both sides. Then call
+   `crew_plan({ heading, tasks })` once with a one-sentence heading
+   ("I'll build the redesign and verify it.") and every task in order (title,
+   brief, role, files). The panel shows the heading, the full queued checklist
+   and overall progress from this call; calling it again replaces only the
+   still-queued tasks.
 3. **Choose the role.**
    - **developer** — product code: features, bug fixes, refactors, tests.
    - **devops** — CI/CD pipelines, Dockerfiles, Compose, infrastructure-as-code,
@@ -44,10 +49,13 @@ standard you hold workers, reviewers and QA to.
    any known facts (error output, file pointers, failed approach). For UI/CI
    work say what "working" looks like. Template and examples:
    `references/brief-template.md`.
-5. **Dispatch** with `crew_dispatch({ title, brief, role, files })`. The tool
-   returns `{ taskID, sessionID, branch, model }` immediately and the task
-   moves to `building`. Dispatch independent tasks in parallel; sequence
-   dependent ones.
+5. **Dispatch** with `crew_dispatch({ taskID })` for a planned task (or
+   `{ title, brief, role, files }` for unplanned work). The tool returns
+   `{ taskID, sessionID, branch, model }` immediately and the task moves to
+   `building`. Dispatch independent tasks in parallel; sequence dependent
+   ones. Keep chat and `crew_update` sparse: one short line at a real
+   milestone (plan, review/merge/QA outcome, blocker, final result), never a
+   running commentary on each step or permission answer.
 6. **Wait for the wake-up.** A worker finishing (or failing) sends you a
    message. Do not poll. While you wait, you may dispatch independent tasks or
    answer worker asks.
@@ -201,7 +209,8 @@ templates and the decision table.
   whether the bundled skills are registered. The skill smoke check should show
   all seven bundled skills `ok`.
 - The human should be able to see the same story in the Crew panel as you see
-  in your tools; keep your messages short and factual.
+  in your tools; keep the panel honest (`crew_plan`, `crew_update` milestones)
+  and your messages short, factual and infrequent.
 - If the task is a CI/CD, container or infrastructure change, route it to a
   `devops` worker rather than a developer; if it spans both product code and
   pipeline config, split those files into separate tasks so each gets the right

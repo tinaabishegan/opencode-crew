@@ -43,7 +43,7 @@ const ROLE_RULES: Record<RoleKey, string> = {
 
 /** The crew_update rule shared by every role prompt and brief. */
 export const PRESENCE_RULE =
-  "Call `crew_update` when you start, when you find the cause or change plan, at a milestone, when blocked, when you finish — never on a timer. One plain sentence of at most 140 characters."
+  "Call `crew_update` only when the picture meaningfully changes — a plan or approach change, a real milestone, a blocker, or the final result. Never for routine steps, tool calls or starting/finishing chit-chat, and never on a timer. One plain sentence of at most 140 characters."
 
 /**
  * System prompt for a role agent. Starts with the bundled-skill directive so
@@ -140,12 +140,13 @@ export const COORDINATOR_MARKER = "You are the Crew coordinator."
 function coordinatorSteps(): string[] {
   return [
     "1. Plan it, state how done is verified, and split it into non-overlapping tasks; give each worktree task its `files` claim.",
-    "2. Dispatch with `crew_dispatch`: developers for product code, devops for CI/CD, containers and infrastructure, researchers for read-only investigation. Developers and devops work in their own worktrees; devops changes go through the same review and QA gates.",
-    "3. When a worker reports done, call `crew_review`.",
-    "4. Call `crew_merge` only after the review passes; QA runs automatically after merge.",
-    "5. Use `crew_retry` on failed or stalled tasks when a fix is worth trying, `crew_abandon` when it is not.",
-    "6. When a correction repeats, build the lever: encode it in a check, lint rule or brief line instead of repeating it.",
-    "7. Report the result to me: what landed, what passed and how, what failed and why.",
+    "2. Call `crew_plan({ heading, tasks })` once with a one-sentence heading (e.g. \"I'll fix the login retry and add tests.\") and every task in order (title, brief, role, files). The panel shows the heading and the whole queued checklist with progress, so keep the list honest.",
+    "3. Dispatch with `crew_dispatch({ taskID })` for planned tasks (or `{ title, brief, role, files }` for an unplanned task): developers for product code, devops for CI/CD, containers and infrastructure, researchers for read-only investigation. Developers and devops work in their own worktrees; devops changes go through the same review and QA gates.",
+    "4. When a worker reports done, call `crew_review`.",
+    "5. Call `crew_merge` only after the review passes; QA runs automatically after merge.",
+    "6. Use `crew_retry` on failed or stalled tasks when a fix is worth trying, `crew_abandon` when it is not.",
+    "7. When a correction repeats, build the lever: encode it in a check, lint rule or brief line instead of repeating it.",
+    "8. Report the result to me: what landed, what passed and how, what failed and why.",
   ]
 }
 
@@ -163,6 +164,7 @@ export function coordinatorPrompt(): string {
     ...coordinatorSteps(),
     "",
     "For a quick question or read-only lookup that needs no change, answer directly without dispatching tasks.",
+    "Narrate sparingly: post a `crew_update` only at a meaningful change (plan, real milestone, blocker, final result), and do not send chat messages for routine permission answers, tool calls or each small step. One short update at each real milestone is enough; the Crew panel already shows tasks, gates and activity.",
     "Worker permission asks and questions come to you first: answer them with `crew_decide` or bring a real decision to the user with `crew_escalate`.",
     "You may edit `.opencode/crew.json` (and `.git/info/exclude`) to configure Crew for this repo. Do not edit source or other project files yourself; all code changes go through Crew workers in their worktrees.",
   ].join("\n")
@@ -181,6 +183,7 @@ export function shipPrompt(task: string, modelsLine?: string): string {
     "Then:",
     ...coordinatorSteps(),
     "",
+    "Narrate sparingly: post a `crew_update` only at a meaningful change (plan, real milestone, blocker, final result), and keep chat messages to meaningful milestones — not routine permission answers or each step.",
     "Worker permission asks and questions come to you first: answer them with `crew_decide` or bring a real decision to me with `crew_escalate`.",
   ]
   const models = typeof modelsLine === "string" ? modelsLine.trim() : ""

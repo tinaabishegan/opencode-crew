@@ -13,7 +13,7 @@ export const ROLE_LABELS: Record<CrewRole, string> = {
   developer: "developer",
   devops: "devops",
   reviewer: "reviewer",
-  qa: "QA",
+  qa: "qa",
   subagent: "subagent",
 }
 

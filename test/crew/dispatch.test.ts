@@ -125,7 +125,7 @@ test("developer dispatch creates a worktree, branch and worker session, stores T
   assert.ok(deps.stored.has("crew/root/r"), "task persisted")
   assert.ok(deps.published.some((p) => p.event === "changed" && p.data?.rootID === "r"))
   const feed = await roots.hydrate("r")
-  assert.ok(feed.feed.some((f) => f.kind === "status" && f.text === "Dispatched @add-api-tests (T-1)"), "dispatch feed entry")
+  assert.ok(feed.feed.some((f) => f.kind === "status" && f.text === "Dispatched T-1: Add API tests"), "dispatch feed entry")
 })
 
 test("researcher dispatch creates no worktree and runs in the root directory with crew-researcher", async () => {
@@ -141,7 +141,7 @@ test("researcher dispatch creates no worktree and runs in the root directory wit
   assert.equal(deps.gitCalls.length, 0, "no branch operations for a researcher")
   assert.equal(deps.createdSessions.length, 1)
   const session = deps.createdSessions[0]
-  for (const part of ["T-1", session.id, "researcher", "@crew-research", PRO]) {
+  for (const part of ["T-1", session.id, "researcher", "crew-researcher", PRO]) {
     assert.ok(res.content.includes(part), `content mentions ${part}: ${res.content}`)
   }
   assert.equal(session.title, "@research-auth-flow")
@@ -390,14 +390,16 @@ test("crew_dispatch tool exposes the schema and dispatches only for the coordina
   const tool = defs.find((d) => d.name === "dispatch")!
   const schema = tool.input as {
     properties: {
+      taskID: { type: string }
       title: Record<string, unknown>
       brief: Record<string, unknown>
       role: { enum: string[] }
       files: { type: string; items: { type: string } }
     }
-    required: string[]
+    required?: string[]
   }
-  assert.deepEqual(schema.required, ["title", "brief"])
+  assert.equal(schema.required, undefined, "taskID or title+brief: validated at runtime")
+  assert.equal(schema.properties.taskID.type, "string")
   assert.deepEqual(schema.properties.role.enum, ["developer", "devops", "researcher"])
   assert.equal(schema.properties.files.type, "array")
   assert.equal(schema.properties.files.items.type, "string")

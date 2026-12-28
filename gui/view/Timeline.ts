@@ -2,6 +2,7 @@ import ui from "@opencode/ui"
 import type { AgentNode, AgentSegment, CrewSnapshot } from "../lib/types.ts"
 import { LANE_HEIGHT, layoutTimeline, timelineWindowMs, type TimelineLane } from "../lib/timeline.ts"
 import { formatElapsed } from "../lib/selectors.ts"
+import { agentLabel } from "../lib/plan.ts"
 import { roleColor } from "../theme.ts"
 
 /**
@@ -125,7 +126,7 @@ export function renderTimeline(view: View, p: TimelineProps): UiNode {
       shapes,
       cursor: lane.bars.length > 0 ? "pointer" : "default",
       role: "img",
-      label: `${agent?.name ?? lane.sessionID} timeline`,
+      label: `${agent ? agentLabel(agent, p.snap) : lane.sessionID} timeline`,
       onPointerMove: view.Handler((ev: UiEvent) => {
         const idx = hitBar(lane, ev.nx ?? 0, layoutW)
         if (idx !== hoverIndex) p.onHover(idx >= 0 ? { sessionID: lane.sessionID, index: idx } : null)
@@ -140,7 +141,7 @@ export function renderTimeline(view: View, p: TimelineProps): UiNode {
 
     const tip = hoveredBar
       ? ui.col({ key: "tl-tip-body", gap: 2, maxW: 240 }, [
-          ui.text(agent?.name ?? lane.sessionID, { size: 11, weight: "semibold", color: "text-strong" }),
+          ui.text(agent ? agentLabel(agent, p.snap) : lane.sessionID, { size: 11, weight: "semibold", color: "text-strong" }),
           ui.text(hoveredBar.label || barTitle(hoveredBar.kind), { size: 11, color: "text-base", wrap: true }),
           ui.text(
             `${barTitle(hoveredBar.kind)} · ${formatElapsed(
@@ -149,18 +150,18 @@ export function renderTimeline(view: View, p: TimelineProps): UiNode {
             { size: 10, color: "text-weak", mono: true },
           ),
         ])
-      : ui.text(agent?.name ?? lane.sessionID, { size: 10, color: "text-weak" })
+      : ui.text(agent ? agentLabel(agent, p.snap) : lane.sessionID, { size: 10, color: "text-weak" })
 
     return ui.row({ key: `tl-lane-${lane.sessionID}`, align: "center", gap: 6, h: LANE_HEIGHT }, [
       ui.row({ key: `tl-label-${lane.sessionID}`, align: "center", gap: 4, w: LABEL_W, shrink: true }, [
         ui.text("●", { size: 8, color: agent ? roleColor(agent.role) : "text-weaker", shrink: true }),
-        ui.text(agent?.name ?? lane.sessionID, {
+        ui.text(agent ? agentLabel(agent, p.snap) : lane.sessionID, {
           size: 11,
           weight: "medium",
           color: agent ? "text-base" : "text-weaker",
           truncate: true,
           grow: 1,
-          help: agent ? `${agent.name} · ${agent.role}` : lane.sessionID,
+          help: agent ? `${agentLabel(agent, p.snap)}${agent.name ? ` · ${agent.name}` : ""}` : lane.sessionID,
         }),
       ]),
       ui.tooltip({ key: `tl-tip-${lane.sessionID}`, side: "top", open: hoveredBar !== null }, [canvas, tip]),

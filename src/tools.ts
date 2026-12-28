@@ -119,7 +119,7 @@ export function crewUpdateTool(engine: CrewEngine): ToolDef {
   return {
     name: "update",
     description:
-      "Post a short presence milestone for the Crew panel: one plain sentence (at most 140 characters) about what you are doing or just learned. Use it when you start, when you find the cause or change plan, at a milestone, when blocked, and when you finish — never on a timer. Optional for the work itself; automatic activity already shows what tool you are running.",
+      "Post a short presence milestone for the Crew panel: one plain sentence (at most 140 characters) about what you are doing or just learned. Use it ONLY when the picture meaningfully changes: a plan or approach change, a real milestone, a blocker, or the final result. Never for routine steps, tool calls, starting/finishing chit-chat, or on a timer. Optional for the work itself; automatic activity already shows the current tool.",
     input: UPDATE_SCHEMA as unknown as Record<string, unknown>,
     execute: (input, context) => engine.update(context.sessionID, input),
   }
@@ -185,32 +185,84 @@ export function crewEscalateTool(engine: CrewEngine): ToolDef {
   }
 }
 
+const PLAN_SCHEMA = {
+  type: "object",
+  properties: {
+    heading: {
+      type: "string",
+      minLength: 1,
+      maxLength: 200,
+      description: 'One plain sentence saying what this plan will do, e.g. "I\'ll build the redesign and verify it end to end."',
+    },
+    tasks: {
+      type: "array",
+      minItems: 1,
+      maxItems: 40,
+      description: "Every task in the order you intend to dispatch them, so the Crew panel can show the queued checklist.",
+      items: {
+        type: "object",
+        properties: {
+          title: { type: "string", minLength: 1, description: "Short task title (human-readable, not a slug)." },
+          brief: { type: "string", minLength: 1, description: "What to build or investigate, constraints, and how done is checked." },
+          role: {
+            type: "string",
+            enum: ["developer", "devops", "researcher"],
+            description: 'Default "developer".',
+          },
+          files: {
+            type: "array",
+            items: { type: "string" },
+            description: "Advisory file ownership claim for this task.",
+          },
+        },
+        required: ["title", "brief"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: ["heading", "tasks"],
+  additionalProperties: false,
+} as const
+
+export function crewPlanTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "plan",
+    description:
+      "Coordinator: declare the plan before dispatching. Sets a one-sentence heading and adds every task as queued (stage queued), so the Crew panel shows the full checklist, future work and overall progress before workers start. Calling it again replaces only the still-queued tasks; dispatched, done, failed and abandoned tasks stay. Start planned tasks with crew_dispatch({ taskID }). Returns the assigned task ids in order.",
+    input: PLAN_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.plan(context.sessionID, input),
+  }
+}
+
 const DISPATCH_SCHEMA = {
   type: "object",
   properties: {
+    taskID: {
+      type: "string",
+      description: 'Optional planned task id (e.g. "T-3") from crew_plan to start now; its title, brief, role and files come from the plan.',
+    },
     title: {
       type: "string",
       minLength: 1,
-      description: "Short task title (it becomes the task branch slug, e.g. Add API tests → crew/T-1-add-api-tests).",
+      description: "Short task title (required when taskID is omitted; becomes the branch slug).",
     },
     brief: {
       type: "string",
       minLength: 1,
-      description: "What to build or investigate, constraints, and how done is checked. The worker reads this as its task brief.",
+      description: "What to build or investigate, constraints, and how done is checked (required when taskID is omitted).",
     },
     role: {
       type: "string",
       enum: ["developer", "devops", "researcher"],
       description:
-        'Default "developer": own git worktree and branch, commits the change. "devops": own git worktree for CI/CD, container, infrastructure and release-engineering changes, validated locally then reviewed and QA-gated like a developer. "researcher": read-only investigation in the main checkout, no worktree.',
+        'Default: the planned task\'s role, else "developer". "developer": own git worktree and branch, commits the change. "devops": own git worktree for CI/CD, container, infrastructure and release-engineering changes, validated locally then reviewed and QA-gated like a developer. "researcher": read-only investigation in the main checkout, no worktree.',
     },
     files: {
       type: "array",
       items: { type: "string" },
-      description: "Advisory file ownership claim (e.g. [\"src/auth.ts\"]). Worktree dispatch (developer or devops) is refused if it overlaps another active task's claim.",
+      description: "Advisory file ownership claim (e.g. [\"src/auth.ts\"]); defaults to the planned task's files. Worktree dispatch (developer or devops) is refused if it overlaps another active task's claim.",
     },
   },
-  required: ["title", "brief"],
   additionalProperties: false,
 } as const
 
@@ -218,7 +270,7 @@ export function crewDispatchTool(engine: CrewEngine): ToolDef {
   return {
     name: "dispatch",
     description:
-      "Coordinator: start a task with a worker. Developers get their own git worktree + branch, a crew-developer session in it, and the task brief; devops workers get their own git worktree + branch with crew-devops for CI/CD, container, infrastructure and release-engineering changes and go through the same review and QA gates; researchers run read-only in the root checkout with crew-researcher. Returns { taskID, sessionID, branch?, model } immediately (stage building). Refuses beyond roles.developer.maxParallel active developers or roles.devops.maxParallel active devops tasks, and when files overlap another active worktree task.",
+      "Coordinator: start a task with a worker. Pass taskID to start a queued task from crew_plan, or title+brief for unplanned work. Developers get their own git worktree + branch, a crew-developer session in it, and the task brief; devops workers get their own git worktree + branch with crew-devops for CI/CD, container, infrastructure and release-engineering changes and go through the same review and QA gates; researchers run read-only in the root checkout with crew-researcher. Returns { taskID, sessionID, branch?, model } immediately (stage building). Refuses beyond roles.developer.maxParallel active developers or roles.devops.maxParallel active devops tasks, and when files overlap another active worktree task.",
     input: DISPATCH_SCHEMA as unknown as Record<string, unknown>,
     execute: (input, context) => engine.dispatch(context.sessionID, input),
   }
@@ -240,7 +292,7 @@ export function crewStatusTool(engine: CrewEngine): ToolDef {
   return {
     name: "status",
     description:
-      "Coordinator: compact text snapshot of the crew (at most 40 lines): tasks with stage, health, worker state, review, merge and QA; active agents; worker asks waiting on you; your human-facing Needs you count; effective per-role models; and the bundled-skill smoke check. Optional taskID narrows the task list to one task. Read-only — it changes nothing.",
+      "Coordinator: compact text snapshot of the crew (at most 40 lines): plan heading, tasks (including queued) with stage, health, worker state, review, merge and QA; active agents; worker asks waiting on you; your human-facing Needs you count; effective per-role models; and the bundled-skill smoke check. Optional taskID narrows the task list to one task. Read-only — it changes nothing.",
     input: STATUS_SCHEMA as unknown as Record<string, unknown>,
     execute: (input, context) => engine.status(context.sessionID, input),
   }
@@ -394,6 +446,7 @@ export function crewToolDefs(engine: CrewEngine): ToolDef[] {
     crewModelTool(engine),
     crewDecideTool(engine),
     crewEscalateTool(engine),
+    crewPlanTool(engine),
     crewDispatchTool(engine),
     crewStatusTool(engine),
     crewReviewTool(engine),

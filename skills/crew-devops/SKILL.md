@@ -99,10 +99,12 @@ own all edits. Never spawn nested swarms.
 
 ## Presence with crew_update
 
-Call `crew_update` when you start, when you find the cause or change plan, at
-a milestone, when blocked, and when you finish — never on a timer. One plain
-sentence of at most 140 characters, for example: "Found the flaky step: the
-Docker cache misses because lockfile copy precedes package.json."
+Call `crew_update` only when the picture meaningfully changes - you found the
+cause, changed plan, reached a real milestone, are blocked, or finished. Never
+for routine steps, tool calls or starting/finishing chit-chat, and never on a
+timer. One plain sentence of at most 140 characters, for example: "Found the
+flaky step: the Docker cache misses because lockfile copy precedes
+package.json."
 
 ## Finishing
 

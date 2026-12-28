@@ -71,17 +71,15 @@ test("applyEvent returns false and leaves the version alone for no-ops and unkno
   assert.equal(root.version, 2)
 })
 
-test("execution.started sets thinking, startedAt, and a started-working feed line", () => {
+test("execution.started sets thinking and startedAt without routine feed noise", () => {
   const root = base()
+  const before = root.feed.length
   applyEvent(root, ev("session.execution.started", { sessionID: "r" }, 20), 20)
   const a = root.agents.get("r")!
   assert.equal(a.state, "thinking")
   assert.equal(a.activity, "Thinking…")
   assert.equal(a.time.startedAt, 20)
-  assert.equal(root.feed[0].kind, "status")
-  assert.equal(root.feed[0].text, "started working")
-  assert.equal(root.feed[0].agentName, "coordinator")
-  assert.equal(root.feed[0].role, "coordinator")
+  assert.equal(root.feed.length, before, "execution start is state, not a feed entry")
 })
 
 test("tool.called resolves the name and input when no hook fired first", () => {
@@ -167,8 +165,9 @@ test("edit/write tools record touched files, dedupe repeats, and cap at 20", () 
   assert.deepEqual(b.files, ["src/a.ts"])
 })
 
-test("text streaming builds the report (last 300 chars) and text.ended feeds the first sentence", () => {
+test("text streaming builds the report (last 300 chars) and only worker text.ended feeds a report", () => {
   const root = base()
+  addWorker(root, "w1", 1)
   applyEvent(root, ev("session.execution.started", { sessionID: "r" }, 2), 2)
   const a = root.agents.get("r")!
   applyEvent(root, ev("session.text.started", { sessionID: "r" }, 3), 3)
@@ -176,16 +175,25 @@ test("text streaming builds the report (last 300 chars) and text.ended feeds the
   applyEvent(root, ev("session.text.delta", { sessionID: "r", delta: "Fixed the retry. " }, 4), 4)
   applyEvent(root, ev("session.text.delta", { sessionID: "r", delta: "Also added tests." }, 5), 5)
   assert.equal(a.report, "Fixed the retry. Also added tests.")
+  const before = root.feed.length
   applyEvent(root, ev("session.text.ended", { sessionID: "r" }, 6), 6)
-  assert.equal(root.feed[0].kind, "report")
-  assert.equal(root.feed[0].text, "Fixed the retry.")
-  assert.equal(root.feed[0].agentName, "coordinator")
-  // long text keeps only the last 300 chars
+  assert.equal(root.feed.length, before, "coordinator narration is not a feed milestone")
+  // long text keeps only the last 300 chars (tailReportText advances to a word boundary)
   applyEvent(root, ev("session.text.delta", { sessionID: "r", delta: "x".repeat(500) }, 7), 7)
   assert.equal(a.report!.length, 300)
   // text.ended may carry the full final text
   applyEvent(root, ev("session.text.ended", { sessionID: "r", text: "Fresh final answer. Extra." }, 8), 8)
   assert.equal(a.report, "Fresh final answer. Extra.")
+
+  // a worker's final reply reaches the feed as one concise report line
+  const w = root.agents.get("w1")!
+  applyEvent(root, ev("session.execution.started", { sessionID: "w1" }, 9), 9)
+  applyEvent(root, ev("session.text.delta", { sessionID: "w1", delta: "Fixed the retry. Also added tests." }, 10), 10)
+  assert.equal(w.report, "Fixed the retry. Also added tests.")
+  applyEvent(root, ev("session.text.ended", { sessionID: "w1" }, 11), 11)
+  assert.equal(root.feed[0].kind, "report")
+  assert.equal(root.feed[0].text, "Fixed the retry.")
+  assert.equal(root.feed[0].agentName, "@developer-t-1")
 })
 
 test("execution succeeded: coordinator is done, worker finishes with its first sentence", () => {
@@ -193,18 +201,18 @@ test("execution succeeded: coordinator is done, worker finishes with its first s
   addWorker(root, "w1", 2)
   applyEvent(root, ev("session.execution.started", { sessionID: "w1" }, 3), 3)
   applyEvent(root, ev("session.text.delta", { sessionID: "w1", delta: "All tests pass. Branch is ready." }, 4), 4)
+  const feedBefore = root.feed.length
   applyEvent(root, ev("session.execution.succeeded", { sessionID: "w1" }, 5), 5)
   const w = root.agents.get("w1")!
   assert.equal(w.state, "idle")
   assert.equal(w.activity, "Finished: All tests pass.")
   assert.equal(w.time.endedAt, 5)
-  assert.equal(root.feed[0].kind, "status")
-  assert.equal(root.feed[0].text, "Finished: All tests pass.")
+  assert.equal(root.feed.length, feedBefore, "finish is state, not a feed entry")
 
   applyEvent(root, ev("session.execution.started", { sessionID: "r" }, 6), 6)
   applyEvent(root, ev("session.execution.succeeded", { sessionID: "r" }, 7), 7)
   assert.equal(root.agents.get("r")!.state, "done")
-  assert.equal(root.feed[0].text, "Finished working")
+  assert.equal(root.feed.length, feedBefore)
 })
 
 test("execution failed and interrupted", () => {

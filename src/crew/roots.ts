@@ -1,4 +1,4 @@
-import { segmentsFor, applyEvent, applyTask, buildSnapshot, createRoot, type RootState } from "./state.ts"
+import { segmentsFor, applyEvent, applyTask, buildSnapshot, createRoot, tailReportText, type RootState } from "./state.ts"
 import type { CrewDeps, MessageRecord, PermissionRecord, SessionRecord } from "./deps.ts"
 import type { AgentSegment, CrewSnapshot, CrewTask, RoleKey, RoleModel } from "./types.ts"
 
@@ -46,6 +46,7 @@ export interface PersistedRootRecord {
   schemaVersion: number
   rootID: string
   title: string
+  planHeading?: string
   directory: string
   tasks: CrewTask[]
   modelOverrides: Partial<Record<RoleKey, string | null>>
@@ -195,6 +196,7 @@ export function createRoots(deps: CrewDeps): Roots {
         schemaVersion: SCHEMA_VERSION,
         rootID: root.rootID,
         title: root.title,
+        ...(root.planHeading ? { planHeading: root.planHeading } : {}),
         directory: root.directory,
         tasks,
         modelOverrides: { ...(root.modelOverrides ?? {}) },
@@ -257,6 +259,8 @@ export function createRoots(deps: CrewDeps): Roots {
       now,
     })
     root.modelOverrides = storedOk ? parseModelOverrides(stored?.modelOverrides) : {}
+    const storedHeading = storedOk ? str(stored?.planHeading) : undefined
+    if (storedHeading) root.planHeading = storedHeading
 
     // 1. The root session itself.
     if (info) {
@@ -366,7 +370,7 @@ export function createRoots(deps: CrewDeps): Roots {
       for (let i = msgs.length - 1; i >= 0; i--) {
         const m = msgs[i]
         if (m.role === "assistant" && typeof m.text === "string" && m.text.trim().length > 0) {
-          agent.report = m.text.slice(-300)
+          agent.report = tailReportText(m.text)
           break
         }
       }

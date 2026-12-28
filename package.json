@@ -1,6 +1,6 @@
 {
   "name": "opencode-crew",
-  "version": "1.2.1",
+  "version": "1.3.0",
   "description": "Crew: Mission Control for multi-agent work in OpenCode — live agent tree, escalation ladder, gated worktree workflow with review, merge and QA.",
   "author": "tinaabishegan",
   "repository": {

@@ -9,6 +9,7 @@ export type Role = "coordinator" | RoleKey | "subagent"
 export type AgentState = "idle" | "thinking" | "tool" | "blocked" | "waiting" | "done" | "failed"
 
 export type TaskStage =
+  | "queued"
   | "building"
   | "reviewing"
   | "review_passed"
@@ -173,6 +174,8 @@ export interface CrewEvent {
 export interface CrewSnapshot {
   rootID: string
   title: string
+  /** One-sentence plan heading from `crew_plan` ("I'll build the redesign…"). */
+  planHeading?: string
   directory: string
   version: number
   generatedAt: number

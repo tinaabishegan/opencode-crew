@@ -82,7 +82,7 @@ test("drawerModel returns the base actions for an active developer", () => {
   const m = drawerModel(snap({ agents: [a] }), "w1")
   assert.ok(m)
   assert.equal(m!.agent.sessionID, "w1")
-  assert.equal(m!.title, "@api-tests")
+  assert.equal(m!.title, "developer · T-3")
   assert.ok(m!.subtitle.toLowerCase().includes("developer"))
   assert.deepEqual(m!.actions, ["open_chat", "stop", "copy_id", "copy_worktree"])
   assert.deepEqual(Object.keys(m!).sort(), ["actions", "agent", "feed", "subtitle", "title"])

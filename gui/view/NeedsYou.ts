@@ -1,5 +1,6 @@
 import ui from "@opencode/ui"
 import type { ActInput, CrewSnapshot, Need } from "../lib/types.ts"
+import { needAgentLabel, needTitle } from "../lib/plan.ts"
 import { tooltipText, BOUGH } from "../theme.ts"
 
 /**
@@ -105,30 +106,32 @@ function renderNeed(
   }
 
   const monoDetail = need.kind === "permission" || need.kind === "config"
+  const who = need.agentName ? needAgentLabel(need, snap) : ""
+  const title = needTitle(need, snap)
   return ui.col(
     {
       key: `need-${need.id}`,
       w: "full",
       gap: 0,
       role: "alert",
-      label: need.title,
+      label: title,
     },
     [
       ui.row({ key: `need-top-${need.id}`, w: "full", align: "start", gap: 10 }, [
         ui.text("◆", { key: `need-diamond-${need.id}`, size: 8, color: BOUGH.brass, pt: 5, shrink: true }),
         ui.col({ key: `need-body-${need.id}`, grow: 1, minW: 0, gap: 2 }, [
-          ui.text(need.title, {
+          ui.text(title, {
             key: `need-title-${need.id}`,
             size: 13,
             weight: "semibold",
             color: BOUGH.brassTitle,
             lineHeight: 18,
             wrap: true,
-            help: tooltipText(need.title, need.detail, need.agentName ? `from ${need.agentName}` : undefined),
+            help: tooltipText(title, need.detail, who ? `from ${who}` : undefined),
           }),
-          ...(need.agentName
+          ...(who
             ? [
-                ui.text(need.agentName, {
+                ui.text(who, {
                   key: `need-agent-${need.id}`,
                   size: 11,
                   color: "text-weak",
@@ -181,7 +184,7 @@ export function renderNeedsYou(view: View, p: NeedsYouProps): UiNode | null {
   const version = [
     p.snap.rootID,
     ...needs.map((n) =>
-      [n.id, n.kind, n.title, n.detail ?? "", (n.options ?? []).join("|"), n.agentName, n.escalationID ?? ""].join("~"),
+      [n.id, n.kind, needTitle(n, p.snap), n.detail ?? "", (n.options ?? []).join("|"), needAgentLabel(n, p.snap), n.escalationID ?? ""].join("~"),
     ),
   ].join("|")
   return view.Memo("crew-needs", version, () => {

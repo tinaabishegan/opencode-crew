@@ -40,7 +40,8 @@ test("every bundled SKILL.md keeps name + description frontmatter and stays adve
 test("crew-develop teaches worktree etiquette, crew_update milestones and never git push", async () => {
   const dev = (await loadBundledSkills(skillsDir)).find((s) => s.id === "crew-develop")!
   assert.ok(dev.content.includes("crew_update"), "mentions crew_update")
-  assert.ok(dev.content.includes("call `crew_update` when you start, when you find the cause or change plan, at a milestone, when blocked, when you finish — never on a timer"))
+  assert.ok(dev.content.includes("call `crew_update` when the picture meaningfully changes"), "presence only on meaningful change")
+  assert.ok(dev.content.includes("Never for routine steps, tool calls or starting/finishing chit-chat, and never on a timer"))
   assert.ok(dev.content.includes("never `git push`"), "says never `git push`")
   assert.ok(dev.content.includes("stay inside the worktree"), "says stay inside the worktree")
   assert.ok(dev.content.includes("commit"), "says commit on your branch")

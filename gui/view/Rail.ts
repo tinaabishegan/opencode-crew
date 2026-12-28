@@ -1,39 +1,42 @@
 import ui from "@opencode/ui"
 import type { ActInput, CrewSnapshot, CrewTask } from "../lib/types.ts"
 import type { DrawerModel } from "../lib/selectors.ts"
-import { agentTone, nodeLines, taskProgress, type BoughTaskProgress, type BoughTick } from "../lib/bough.ts"
-import { BOUGH, roleLabel, stateTitle, tooltipText } from "../theme.ts"
+import {
+  agentTone,
+  nodeLines,
+  taskProgress,
+  type BoughTaskProgress,
+  type BoughTaskState,
+} from "../lib/bough.ts"
+import {
+  agentDoing,
+  agentGoal,
+  agentLabel,
+  agentPercent,
+  planSummary,
+  taskDetailText,
+  taskPercent,
+  taskStatusText,
+} from "../lib/plan.ts"
+import { BOUGH, roleColor, stateTitle, tooltipText } from "../theme.ts"
 
 /**
- * The Bough rail's lower half: the Tasks list (title + state glyph + five gate
- * ticks) and the compact inspector for the selected agent. The inspector shows
- * only what answers "what is this agent doing"; full feed/files/report/retry
- * live behind its details toggle.
+ * The Bough rail's task plan panel and compact agent inspector. The plan leads
+ * with the coordinator's heading sentence, live milestone headline, overall
+ * progress bar and a vertical checklist: done check / running spinner / queued
+ * circle, wrapped task title, percent, per-task progress bar and status text.
  */
 
 export interface TaskRailProps {
   snap: CrewSnapshot
   onSelectAgent(sessionID: string): void
+  reducedMotion?: boolean
 }
 
-function tickFill(tick: BoughTick): Color {
-  switch (tick) {
-    case "done":
-      return BOUGH.sageTick
-    case "active":
-      return BOUGH.steelTick
-    case "ready":
-      return BOUGH.taskReady
-    case "failed":
-      return "status-danger"
-    case "pending":
-    default:
-      return BOUGH.taskTrack
-  }
-}
+type RailTone = "accent" | "success" | "warning" | "danger" | "neutral"
 
-function taskStateColor(prog: BoughTaskProgress): Color {
-  switch (prog.state) {
+function rowColor(state: BoughTaskState): Color {
+  switch (state) {
     case "done":
       return BOUGH.sage
     case "active":
@@ -43,62 +46,165 @@ function taskStateColor(prog: BoughTaskProgress): Color {
     case "failed":
       return "status-danger"
     case "stalled":
-    default:
       return "status-warning"
+    case "queued":
+    default:
+      return "text-weaker"
   }
 }
 
-function taskStateIcon(prog: BoughTaskProgress): IconName {
-  switch (prog.state) {
+function rowTone(state: BoughTaskState): RailTone {
+  switch (state) {
+    case "done":
+      return "success"
+    case "active":
+      return "accent"
+    case "ready":
+      return "warning"
+    case "failed":
+      return "danger"
+    case "stalled":
+      return "warning"
+    case "queued":
+    default:
+      return "neutral"
+  }
+}
+
+function taskStateIcon(state: BoughTaskState): IconName {
+  switch (state) {
     case "done":
       return "check"
-    case "active":
-      return "refresh"
     case "ready":
       return "branch"
     case "failed":
       return "circle-x"
     case "stalled":
-    default:
       return "circle-exclamation"
+    case "active":
+    default:
+      return "refresh"
   }
 }
 
 function taskHelp(task: CrewTask, prog: BoughTaskProgress): string {
   return tooltipText(
     `${task.id} · ${prog.label}`,
+    task.brief ? `${task.brief.slice(0, 180)}` : undefined,
     task.health === "stalled" ? `stalled — ${task.stalledReason ?? "reason unknown"}` : undefined,
     task.stage === "failed" ? `failed — ${task.failure ?? "reason unknown"}` : undefined,
   )
 }
 
-function renderTaskRow(view: View, task: CrewTask, last: boolean, p: TaskRailProps): UiNode {
+function taskIcon(
+  task: CrewTask,
+  state: BoughTaskState,
+  reducedMotion: boolean | undefined,
+): UiNode {
+  if (state === "queued") {
+    return ui.box({
+      key: `task-circle-${task.id}`,
+      w: 12,
+      h: 12,
+      radius: 6,
+      border: BOUGH.steelLine,
+      borderWidth: 1.3,
+      shrink: false,
+    })
+  }
+  if (state === "active" && !reducedMotion) {
+    return ui.loader({ key: `task-loader-${task.id}`, size: 13, label: `${task.title} running` })
+  }
+  return ui.icon(taskStateIcon(state), {
+    key: `task-state-${task.id}`,
+    size: 14,
+    color: rowColor(state),
+    shrink: true,
+  })
+}
+
+function renderTaskRow(
+  view: View,
+  snap: CrewSnapshot,
+  task: CrewTask,
+  last: boolean,
+  p: TaskRailProps,
+): UiNode {
   const prog = taskProgress(task)
+  const state = prog.state
+  const percent = taskPercent(task)
+  const status = taskStatusText(task)
+  const detail = taskDetailText(task, snap)
   const clickable = Boolean(task.workerSessionID)
-  const titleColor: Color = prog.state === "done" ? "text-weak" : prog.state === "failed" ? "text-base" : "text-strong"
-  const content = ui.col({ key: `task-${task.id}`, w: "full", gap: 0 }, [
-    ui.row({ key: `task-head-${task.id}`, w: "full", align: "center", gap: 8 }, [
-      ui.text(task.title, {
-        key: `task-title-${task.id}`,
-        size: 12.5,
-        weight: prog.state === "done" ? "medium" : "semibold",
-        color: titleColor,
-        grow: 1,
+  const titleColor: Color = state === "done" ? "text-weak" : state === "failed" || state === "active" ? "text-strong" : "text-base"
+  const statusColor: Color = state === "done" ? "text-weak" : state === "failed" || state === "stalled" ? rowColor(state) : "text-weak"
+
+  const content = ui.row({ key: `task-body-${task.id}`, w: "full", align: "start", gap: 8 }, [
+    ui.box(
+      { key: `task-lead-${task.id}`, w: 16, h: 16, align: "center", justify: "center", shrink: false, mt: 1 },
+      [taskIcon(task, state, p.reducedMotion)],
+    ),
+    ui.col({ key: `task-text-${task.id}`, grow: 1, minW: 0, gap: 3 }, [
+      ui.row({ key: `task-head-${task.id}`, w: "full", align: "start", gap: 6 }, [
+        ui.text(task.title, {
+          key: `task-title-${task.id}`,
+          size: 12.5,
+          weight: state === "done" ? "medium" : "semibold",
+          color: titleColor,
+          grow: 1,
+          wrap: true,
+          maxLines: 2,
+          lineHeight: 16,
+        }),
+        ui.text(`${percent}%`, {
+          key: `task-pct-${task.id}`,
+          size: 10,
+          color: state === "queued" ? "text-weaker" : statusColor,
+          mono: true,
+          tabular: true,
+          shrink: true,
+          pt: 1,
+        }),
+      ]),
+      ui.progressBar({
+        key: `task-bar-${task.id}`,
+        w: "full",
+        value: percent,
+        max: 100,
+        tone: rowTone(state),
+        height: 3,
+      }),
+      ui.text(`${task.id} · ${status}`, {
+        key: `task-status-${task.id}`,
+        size: 10.5,
+        color: statusColor,
+        weight: state === "failed" || state === "stalled" ? "medium" : "regular",
         truncate: true,
       }),
-      ui.icon(taskStateIcon(prog), {
-        key: `task-state-${task.id}`,
-        size: 14,
-        color: taskStateColor(prog),
-      }),
+      ...(detail
+        ? [
+            ui.text(detail, {
+              key: `task-detail-${task.id}`,
+              size: 10.5,
+              color: "text-weaker",
+              lineHeight: 14,
+              wrap: true,
+              maxLines: 2,
+              truncate: true,
+            }),
+          ]
+        : []),
     ]),
-    ui.row(
-      { key: `task-ticks-${task.id}`, w: "full", align: "center", gap: 4, mt: 9 },
-      prog.ticks.map((tick, i) =>
-        ui.box({ key: `task-tick-${task.id}-${i}`, grow: 1, h: 2, radius: 1, fill: tickFill(tick) }),
-      ),
-    ),
   ])
+
+  const help = tooltipText(
+    `${task.id} · ${task.title}`,
+    status,
+    detail || undefined,
+    task.health === "stalled" ? `stalled — ${task.stalledReason ?? "reason unknown"}` : undefined,
+    task.stage === "failed" ? `failed — ${task.failure ?? "reason unknown"}` : undefined,
+  )
+
   return ui.col({ key: `task-wrap-${task.id}`, w: "full", gap: 0 }, [
     clickable
       ? ui.box(
@@ -107,42 +213,136 @@ function renderTaskRow(view: View, task: CrewTask, last: boolean, p: TaskRailPro
             w: "full",
             px: 6,
             mx: -6,
-            py: 10,
+            py: 9,
             radius: 6,
             cursor: "pointer",
             hover: "surface-hover",
             focusable: true,
             role: "button",
-            label: `${task.title} — ${prog.label}`,
-            help: taskHelp(task, prog),
+            label: `${task.title} — ${status}, ${percent} percent`,
+            help,
             onPress: view.Handler(() => p.onSelectAgent(task.workerSessionID!)),
           },
           [content],
         )
-      : ui.box({ key: `task-static-${task.id}`, w: "full", px: 6, mx: -6, py: 10, help: taskHelp(task, prog) }, [
-          content,
-        ]),
+      : ui.box(
+          { key: `task-static-${task.id}`, w: "full", px: 6, mx: -6, py: 9, help },
+          [content],
+        ),
     ...(!last
       ? [ui.box({ key: `task-rule-${task.id}`, w: "full", h: 1, fill: BOUGH.hairlineSoft, ml: -6, mr: -6 })]
       : []),
   ])
 }
 
-/** Tasks rail section, or null when the crew has no live (non-abandoned) tasks yet. */
+/** Task plan panel: plan heading, live milestone headline, overall bar and checklist rows. */
 export function renderTaskRail(view: View, p: TaskRailProps): UiNode | null {
   const tasks = p.snap.tasks.filter((t) => t.stage !== "abandoned")
-  if (tasks.length === 0) return null
+  const summary = planSummary(p.snap)
+  if (tasks.length === 0 && !summary?.heading) return null
+  const percent = summary?.percent ?? 0
+  const overallTone: RailTone =
+    tasks.length > 0 && tasks.every((t) => t.stage === "done")
+      ? "success"
+      : summary && summary.failed > 0 && summary.active === 0
+        ? "danger"
+        : "accent"
+  const liveTask = [...tasks]
+    .filter((t) => t.stage !== "done" && t.stage !== "queued")
+    .sort((a, b) => b.time.updatedAt - a.time.updatedAt)[0]
+  const headlineColor: Color = liveTask
+    ? liveTask.stage === "failed"
+      ? "status-danger"
+      : liveTask.health === "stalled"
+        ? "status-warning"
+        : "text-strong"
+    : "text-weak"
+
+  const header: UiNode[] = []
+  if (summary?.heading) {
+    header.push(
+      ui.text(summary.heading, {
+        key: "bough-plan-heading",
+        size: 13.5,
+        weight: "semibold",
+        color: "text-strong",
+        lineHeight: 19,
+        wrap: true,
+        maxLines: 3,
+      }),
+    )
+  } else {
+    header.push(
+      ui.text("Tasks", {
+        key: "bough-tasks-label",
+        size: 10.5,
+        weight: "semibold",
+        color: "text-weak",
+        tracking: 0.45,
+        pb: 2,
+      }),
+    )
+  }
+  if (summary?.headline) {
+    header.push(
+      ui.row({ key: "bough-plan-headline-row", w: "full", align: "center", gap: 6, mt: 6 }, [
+        ui.box({
+          key: "bough-plan-live-dot",
+          w: 6,
+          h: 6,
+          radius: 3,
+          fill: liveTask ? rowColor(taskProgress(liveTask).state) : BOUGH.sage,
+          shrink: true,
+          loop: liveTask && !p.reducedMotion ? "blink:1.8:0.25" : undefined,
+        }),
+        ui.text(summary.headline, {
+          key: "bough-plan-headline",
+          size: 11.5,
+          weight: "medium",
+          color: headlineColor,
+          grow: 1,
+          wrap: true,
+          maxLines: 2,
+          lineHeight: 15,
+        }),
+      ]),
+    )
+  }
+  if (tasks.length > 0) {
+    header.push(
+      ui.row({ key: "bough-plan-progress", w: "full", align: "center", gap: 8, mt: 8 }, [
+        ui.progressBar({
+          key: "bough-plan-bar",
+          grow: 1,
+          value: percent,
+          max: 100,
+          tone: overallTone,
+          height: 5,
+          label: `Plan progress ${percent} percent`,
+        }),
+        ui.text(`${summary?.done ?? 0}/${summary?.total ?? tasks.length} · ${percent}%`, {
+          key: "bough-plan-percent",
+          size: 10,
+          weight: "semibold",
+          color: "text-base",
+          mono: true,
+          tabular: true,
+          shrink: true,
+        }),
+      ]),
+    )
+  }
+
   return ui.col({ key: "bough-tasks", w: "full", gap: 0 }, [
-    ui.text("Tasks", {
-      key: "bough-tasks-label",
-      size: 10.5,
-      weight: "semibold",
-      color: "text-weak",
-      tracking: 0.45,
-      pl: 6,
-      pb: 2,
-    }),
-    ...tasks.map((task, i) => renderTaskRow(view, task, i === tasks.length - 1, p)),
+    ui.col({ key: "bough-plan-head", w: "full", gap: 0 }, header),
+    ...(tasks.length > 0
+      ? [
+          ui.col(
+            { key: "bough-task-list", w: "full", gap: 0, mt: 8 },
+            tasks.map((task, i) => renderTaskRow(view, p.snap, task, i === tasks.length - 1, p)),
+          ),
+        ]
+      : []),
   ])
 }
 
@@ -159,12 +359,16 @@ export interface InspectorProps {
 export function renderInspector(view: View, p: InspectorProps): UiNode {
   const a = p.model.agent
   const tone = agentTone(a.state, a.waitingOn)
+  const label = agentLabel(a, p.snap)
+  const goal = agentGoal(a, p.snap)
+  const percent = agentPercent(a, p.snap)
   const rawWhat = (a.activity ?? "").trim()
   const lines = nodeLines(a)
   const what =
     lines.detail ?? (rawWhat && rawWhat.toLowerCase() !== "idle" ? rawWhat : stateTitle(a.state, a.waitingOn))
-  const meta = `${roleLabel(a.role)} · ${stateTitle(a.state, a.waitingOn)}`
+  const meta = `${stateTitle(a.state, a.waitingOn)}${goal && goal !== label ? ` · ${goal}` : ""}`
   const metaColor: Color = tone === "blocked" ? BOUGH.brass : "text-weak"
+  const doing = agentDoing(a, p.snap)
 
   return ui.col(
     {
@@ -176,16 +380,16 @@ export function renderInspector(view: View, p: InspectorProps): UiNode {
       pr: 24,
       pb: 18,
       role: "region",
-      label: `${a.name} inspector`,
+      label: `${label} inspector`,
     },
     [
       ui.box({ key: "bough-inspector-rule", w: "full", h: 1, fill: BOUGH.hairline, shrink: false }),
       ui.col({ key: "bough-inspector-body", w: "full", pt: 14, gap: 3 }, [
-        ui.text(a.name, {
+        ui.text(label, {
           key: "insp-name",
           size: 12.5,
           weight: "semibold",
-          color: "text-strong",
+          color: roleColor(a.role),
           truncate: true,
         }),
         ui.text(meta, {
@@ -193,6 +397,7 @@ export function renderInspector(view: View, p: InspectorProps): UiNode {
           size: 11,
           color: metaColor,
           truncate: true,
+          help: goal || undefined,
         }),
         ui.text(what, {
           key: "insp-what",
@@ -203,8 +408,27 @@ export function renderInspector(view: View, p: InspectorProps): UiNode {
           maxLines: 3,
           wrap: true,
           truncate: true,
-          help: tooltipText(lines.wait, lines.detail, what),
+          help: tooltipText(lines.wait, lines.detail, doing, what),
         }),
+        ui.row({ key: "insp-progress", w: "full", align: "center", gap: 8, mt: 8 }, [
+          ui.progressBar({
+            key: "insp-progress-bar",
+            grow: 1,
+            value: percent,
+            max: 100,
+            tone: tone === "failed" ? "danger" : tone === "done" ? "success" : tone === "blocked" ? "warning" : "accent",
+            height: 4,
+            label: `Agent progress ${percent} percent`,
+          }),
+          ui.text(`${percent}%`, {
+            key: "insp-pct",
+            size: 10,
+            color: "text-weak",
+            mono: true,
+            tabular: true,
+            shrink: true,
+          }),
+        ]),
         ui.row({ key: "insp-actions", align: "center", gap: 7, mt: 10, wrap: true }, [
           ui.button({
             key: "insp-open-chat",

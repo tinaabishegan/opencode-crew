@@ -9,7 +9,7 @@ test("devops has its own label, colour and icon in the crew panel", () => {
 })
 
 test("existing role labels, colours and icons stay unchanged", () => {
-  assert.equal(ROLE_LABELS.qa, "QA")
+  assert.equal(ROLE_LABELS.qa, "qa")
   assert.equal(ROLE_LABELS.coordinator, "coordinator")
   assert.equal(ROLE_COLORS.developer, "avatar-purple")
   assert.equal(ROLE_COLORS.reviewer, "status-warning")

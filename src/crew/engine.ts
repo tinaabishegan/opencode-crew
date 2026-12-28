@@ -31,6 +31,7 @@ import {
   findTask,
   isTerminal,
   markMerged,
+  newPlannedTask,
   newTask,
   nextTaskID,
   normalizeClaim,
@@ -132,10 +133,29 @@ export interface DecideResult {
 }
 
 export interface DispatchInput {
+  /** Planned task to start (from crew_plan). When set, title/brief come from the plan. */
+  taskID?: string
+  title?: string
+  brief?: string
+  role?: DispatchRole
+  files?: string[]
+}
+
+export interface PlanTaskInput {
   title: string
   brief: string
   role?: DispatchRole
   files?: string[]
+}
+
+export interface PlanInput {
+  heading: string
+  tasks: PlanTaskInput[]
+}
+
+export interface PlanData {
+  heading: string
+  plans: Array<{ taskID: string; title: string; role: DispatchRole; files: string[] }>
 }
 
 export interface DispatchData {
@@ -234,6 +254,8 @@ export interface CrewEngine {
   ): Promise<ActResult>
   /** Feed host events into waiting escalations (called for every observed event). */
   onCrewEvent(root: RootState, ev: CrewEvent): Promise<void>
+  /** `crew_plan` tool: declare the heading and the ordered queued task list (replaces unstarted queued tasks). */
+  plan(sessionID: string, input: unknown): Promise<ToolOutcome & { data?: PlanData }>
   /** `crew_dispatch` tool: create a task and its worker session (developer worktree or researcher). */
   dispatch(sessionID: string, input: unknown): Promise<DispatchResult>
   /** `crew_status` tool: compact text snapshot of tasks, active agents, asks, needs, models and skills (≤ 40 lines). */
@@ -1134,7 +1156,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       now,
     )
     applyTask(root, task)
-    appendFeed(root, { at: now, sessionID: session.id, agentName: name, role: "qa", kind: "status", text: `QA started for ${task.id}: ${name}` })
+    appendFeed(root, { at: now, sessionID: session.id, agentName: name, role: "qa", kind: "status", text: `QA started for ${task.id}` })
     try {
       await deps.sessions.prompt(session.id, briefText)
     } catch (err) {
@@ -1615,6 +1637,86 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     }
   }
 
+  const plan: CrewEngine["plan"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return { ok: false, content: "crew_plan is the coordinator's tool: only the coordinator session can declare the plan." }
+    }
+    const heading = typeof input.heading === "string" ? oneLine(input.heading.trim(), 200) : ""
+    if (!heading) {
+      return { ok: false, content: 'crew_plan needs a non-empty heading: one sentence saying what you will do (e.g. "I\'ll fix the login retry and add tests.").' }
+    }
+    if (!Array.isArray(input.tasks) || input.tasks.length === 0) {
+      return { ok: false, content: "crew_plan needs a non-empty tasks array: one entry per task, in the order you intend to dispatch them." }
+    }
+    if (input.tasks.length > 40) {
+      return { ok: false, content: "crew_plan accepts at most 40 tasks; split a larger plan into stages." }
+    }
+    const parsed: PlanTaskInput[] = []
+    for (let i = 0; i < input.tasks.length; i++) {
+      const raw = input.tasks[i]
+      if (!isObj(raw)) return { ok: false, content: `tasks[${i}] must be an object with title, brief, optional role and files.` }
+      const title = typeof raw.title === "string" ? oneLine(raw.title.trim(), 120) : ""
+      if (!title) return { ok: false, content: `tasks[${i}] needs a non-empty title (one short line).` }
+      const brief = typeof raw.brief === "string" ? raw.brief.trim() : ""
+      if (!brief) return { ok: false, content: `tasks[${i}] ("${title}") needs a non-empty brief.` }
+      const roleIn = typeof raw.role === "string" && raw.role.trim().length > 0 ? raw.role.trim() : "developer"
+      if (roleIn !== "developer" && roleIn !== "devops" && roleIn !== "researcher") {
+        return { ok: false, content: `tasks[${i}] has unknown role "${roleIn}": use developer, devops or researcher.` }
+      }
+      const files: string[] = []
+      if (raw.files !== undefined) {
+        if (!Array.isArray(raw.files)) return { ok: false, content: `tasks[${i}].files must be an array of path strings.` }
+        const seen = new Set<string>()
+        for (const f of raw.files) {
+          if (typeof f !== "string") return { ok: false, content: `tasks[${i}].files must contain only path strings.` }
+          const n = normalizeClaim(f)
+          if (!n || seen.has(n)) continue
+          seen.add(n)
+          files.push(n)
+        }
+      }
+      parsed.push({ title, brief, role: roleIn as DispatchRole, files })
+    }
+
+    const now = deps.now()
+    // Replace only the not-yet-started queued tasks; started and terminal tasks stay.
+    // Numbering continues after the highest id ever used (including the replaced queue).
+    const kept = root.tasks.filter((t) => t.stage !== "queued")
+    const planned: CrewTask[] = []
+    let nextId = nextTaskID(root.tasks)
+    for (const p of parsed) {
+      const task = newPlannedTask({
+        id: nextId,
+        rootID: root.rootID,
+        title: p.title,
+        brief: p.brief,
+        files: p.files ?? [],
+        role: p.role,
+        now,
+      })
+      planned.push(task)
+      const n = /^T-(\d+)$/.exec(nextId)
+      nextId = `T-${(n ? Number(n[1]) : 0) + 1}`
+    }
+    root.tasks = [...kept, ...planned]
+    root.planHeading = heading
+    root.version += 1
+    await roots.persist(root)
+    await roots.publish(root, false)
+    const ids = planned.map((t) => t.id)
+    const data: PlanData = {
+      heading,
+      plans: planned.map((t) => ({ taskID: t.id, title: t.title, role: t.role ?? "developer", files: [...t.files] })),
+    }
+    return {
+      ok: true,
+      content: `Plan saved: ${heading}\nQueued ${planned.length} task${planned.length === 1 ? "" : "s"}: ${ids.join(", ")}. Start each with crew_dispatch({ taskID }).`,
+      data,
+    }
+  }
+
   const dispatch: CrewEngine["dispatch"] = async (sessionID, rawInput) => {
     const input = isObj(rawInput) ? rawInput : {}
     const root = await roots.hydrate(sessionID)
@@ -1624,15 +1726,36 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
         content: "crew_dispatch is the coordinator's tool: only the coordinator session can dispatch work to the crew.",
       }
     }
-    const title = typeof input.title === "string" ? input.title.trim() : ""
-    if (!title) {
-      return { ok: false, content: "crew_dispatch needs a non-empty title: one short line naming the task." }
+    const plannedID = str(input.taskID)
+    let planned: CrewTask | undefined
+    if (plannedID) {
+      planned = findTask(root.tasks, plannedID)
+      if (!planned) {
+        const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
+        return { ok: false, content: `unknown task "${plannedID}"${known}.` }
+      }
+      if (planned.stage !== "queued") {
+        return {
+          ok: false,
+          content: `${planned.id} is already ${planned.stage}; crew_dispatch({ taskID }) only starts planned queued tasks. Dispatch new work with title and brief, or omit taskID.`,
+        }
+      }
     }
-    const brief = typeof input.brief === "string" ? input.brief.trim() : ""
+    const title = planned ? planned.title : typeof input.title === "string" ? input.title.trim() : ""
+    if (!title) {
+      return {
+        ok: false,
+        content: "crew_dispatch needs a non-empty title (or taskID of a planned task): one short line naming the task.",
+      }
+    }
+    const brief = planned ? planned.brief : typeof input.brief === "string" ? input.brief.trim() : ""
     if (!brief) {
       return { ok: false, content: "crew_dispatch needs a non-empty brief: what to build or investigate, constraints and how done is checked." }
     }
-    const roleIn = typeof input.role === "string" && input.role.trim().length > 0 ? input.role.trim() : "developer"
+    const roleIn =
+      typeof input.role === "string" && input.role.trim().length > 0
+        ? input.role.trim()
+        : planned?.role ?? "developer"
     if (roleIn !== "developer" && roleIn !== "devops" && roleIn !== "researcher") {
       return {
         ok: false,
@@ -1653,6 +1776,11 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
         if (!n || seen.has(n)) continue
         seen.add(n)
         files.push(n)
+      }
+    } else if (planned) {
+      for (const f of planned.files) {
+        const n = normalizeClaim(f)
+        if (n && !files.includes(n)) files.push(n)
       }
     }
 
@@ -1694,7 +1822,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       }
     }
 
-    const taskID = nextTaskID(root.tasks)
+    const taskID = planned ? planned.id : nextTaskID(root.tasks)
     const slug = slugify(title)
     const name = `@${slug}`
     const rootRec = await deps.sessions.get(root.rootID)
@@ -1745,7 +1873,19 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     }
 
     const now = deps.now()
-    const task: CrewTask = newTask({ id: taskID, rootID: root.rootID, title, brief, files, role, now })
+    const task: CrewTask = planned ?? newTask({ id: taskID, rootID: root.rootID, title, brief, files, role, now })
+    if (planned) {
+      // A planned task leaves the queue: keep its identity and attempt history.
+      task.stage = "building"
+      task.health = "ok"
+      task.title = title
+      task.brief = brief
+      task.role = role
+      task.files = [...files]
+      task.stalledReason = undefined
+      task.failure = undefined
+      task.time.updatedAt = now
+    }
     task.workerSessionID = session.id
     if (model) task.model = { ...model }
     if (worktree) task.worktree = { ...worktree }
@@ -1786,13 +1926,13 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       if (worktree) worker.worktree = { name: worktree.name, branch: worktree.branch, directory: worktree.directory }
     }
     applyTask(root, task)
-    appendFeed(root, { at: now, sessionID: session.id, agentName: name, role, kind: "status", text: `Dispatched ${name} (${taskID})` })
+    appendFeed(root, { at: now, sessionID: session.id, agentName: name, role, kind: "status", text: `Dispatched ${taskID}: ${title}` })
     await roots.persist(root)
     await roots.publish(root, false)
 
     const content = worktree
-      ? `Dispatched ${name} (${taskID}) — session ${session.id}, branch ${worktree.branch}, worktree ${worktree.directory}, model ${modelLabel}. Call crew_review when the worker reports done.`
-      : `Dispatched ${name} (${taskID}) — session ${session.id}, researcher (@crew-research) in ${root.directory}, model ${modelLabel}. The researcher reports findings and has no worktree.`
+      ? `Dispatched ${taskID} to ${role} (${workerAgent}) - session ${session.id}, branch ${worktree.branch}, worktree ${worktree.directory}, model ${modelLabel}. Call crew_review when the worker reports done.`
+      : `Dispatched ${taskID} to ${role} (${workerAgent}) - session ${session.id}, in ${root.directory}, model ${modelLabel}. The researcher reports findings and has no worktree.`
     return {
       ok: true,
       content,
@@ -1856,6 +1996,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     }
 
     const lines: string[] = [`Crew status: ${root.title}`]
+    if (root.planHeading) lines.push(`Plan: ${root.planHeading}`)
     if (root.persistError) lines.push(`State not saved: ${oneLine(root.persistError, 120)}`)
 
     // Tasks: one compact line each, capped at 10 (+ elision line).
@@ -1929,6 +2070,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     escalateFor,
     resolvePermission,
     onCrewEvent,
+    plan,
     dispatch,
     status,
     setSkillStatus,

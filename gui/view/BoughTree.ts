@@ -11,7 +11,16 @@ import {
   type BoughSide,
   type BoughTone,
 } from "../lib/bough.ts"
-import { BOUGH, roleIcon, roleLabel, stateTitle, tooltipText } from "../theme.ts"
+import {
+  agentDoing,
+  agentGoal,
+  agentLabel,
+  agentPercent,
+  planSummary,
+  taskForAgent,
+  taskStatusText,
+} from "../lib/plan.ts"
+import { BOUGH, roleColor, roleIcon, roleLabel, stateTitle, tooltipText } from "../theme.ts"
 
 /**
  * The Bough tree: a coordinator hub at the crown, its trunk forking by curved
@@ -50,13 +59,19 @@ const PAINT: Record<BoughTone, TonePaint> = {
   idle: { fill: BOUGH.idleDisc, stroke: BOUGH.idleStroke, icon: BOUGH.idleIcon, name: BOUGH.idleName },
 }
 
-function nodeHelp(agent: AgentNode): string {
+function nodeHelp(agent: AgentNode, snap: CrewSnapshot): string {
+  const task = taskForAgent(snap, agent)
+  const goal = agentGoal(agent, snap)
+  const doing = agentDoing(agent, snap)
   const activity = (agent.activity ?? "").trim()
   return tooltipText(
-    `${agent.name} · ${roleLabel(agent.role)} · ${stateTitle(agent.state, agent.waitingOn)}`,
-    activity && activity.toLowerCase() !== "idle" ? activity : undefined,
-    agent.taskID ? `task ${agent.taskID}` : undefined,
+    `${agentLabel(agent, snap)} · ${stateTitle(agent.state, agent.waitingOn)}`,
+    goal ? `goal: ${goal}` : undefined,
+    task ? `${task.id} · ${taskStatusText(task)} · ${agentPercent(agent, snap)}%` : undefined,
+    doing ? `now: ${doing}` : undefined,
+    activity && activity.toLowerCase() !== "idle" && activity !== doing ? activity : undefined,
     agent.worktree?.branch ? `branch ${agent.worktree.branch}` : undefined,
+    agent.role !== "coordinator" && agent.name ? agent.name : undefined,
   )
 }
 
@@ -78,20 +93,39 @@ function renderDisc(view: View, agent: AgentNode, x: number, y: number, r: numbe
     }),
   ]
   if (tone === "working") {
-    const ringSize = 16
     if (!p.reducedMotion) {
+      // Soft pulse around the disc plus a small dot orbiting the rim to show live work.
       children.push(
         ui.box({
-          key: `bough-node-ring-${agent.sessionID}`,
-          pin: { left: r + offset - ringSize / 2, top: r + offset - ringSize / 2 },
-          w: ringSize,
-          h: ringSize,
-          radius: ringSize / 2,
+          key: `bough-node-pulse-${agent.sessionID}`,
+          pin: { left: -4, top: -4 },
+          w: r * 2 + 8,
+          h: r * 2 + 8,
+          radius: r + 4,
           border: BOUGH.steel,
           borderWidth: 1,
-          opacity: 0.5,
-          loop: "blink:3.4:0.1",
+          opacity: 0.35,
+          loop: "blink:2.4:0.08",
         }),
+        ui.box(
+          {
+            key: `bough-node-orbit-${agent.sessionID}`,
+            pin: { left: 0, top: 0 },
+            w: r * 2,
+            h: r * 2,
+            loop: "spin:3.2",
+          },
+          [
+            ui.box({
+              key: `bough-node-orbit-dot-${agent.sessionID}`,
+              pin: { left: r - 2.5, top: -4 },
+              w: 5,
+              h: 5,
+              radius: 2.5,
+              fill: BOUGH.steel,
+            }),
+          ],
+        ),
       )
     }
     children.push(
@@ -113,6 +147,7 @@ function renderDisc(view: View, agent: AgentNode, x: number, y: number, r: numbe
         h: 9,
         radius: 4.5,
         fill: BOUGH.brass,
+        loop: p.reducedMotion ? undefined : "blink:1.6:0.35",
       }),
     )
   } else if (tone === "done") {
@@ -164,12 +199,28 @@ function renderDisc(view: View, agent: AgentNode, x: number, y: number, r: numbe
       cursor: "pointer",
       focusable: true,
       role: "button",
-      label: `${agent.name}, ${roleLabel(agent.role)}, ${stateTitle(agent.state, agent.waitingOn)}`,
-      help: nodeHelp(agent),
+      label: `${agentLabel(agent, p.snap)}, ${roleLabel(agent.role)}, ${stateTitle(agent.state, agent.waitingOn)}`,
+      help: nodeHelp(agent, p.snap),
       onPress: view.Handler(() => p.onSelect(agent.sessionID)),
     },
     children,
   )
+}
+
+function labelTone(tone: BoughTone): "accent" | "success" | "warning" | "danger" | "neutral" {
+  switch (tone) {
+    case "done":
+      return "success"
+    case "failed":
+      return "danger"
+    case "blocked":
+      return "warning"
+    case "working":
+      return "accent"
+    case "idle":
+    default:
+      return "neutral"
+  }
 }
 
 function renderLabel(
@@ -187,8 +238,14 @@ function renderLabel(
   const right = side === "right"
   const width = right ? Math.max(48, x - 40 - (centerX + 6)) : Math.max(48, centerX - 6 - (x + 42))
   const left = right ? x - 40 - width : x + 42
-  const top = lines.wait ? y - 24 : lines.sub ? y - 17 : y - 9
   const textAlign: Align = right ? "end" : "start"
+  const task = taskForAgent(p.snap, agent)
+  const role = roleLabel(agent.role)
+  const goal = agentGoal(agent, p.snap)
+  const doing = agentDoing(agent, p.snap)
+  const percent = agentPercent(agent, p.snap)
+  const showBar = Boolean(task) || agent.crew
+
   const row = (key: string, text: string, extra: Parameters<typeof ui.text>[1]): UiNode =>
     ui.text(text, {
       key,
@@ -200,29 +257,87 @@ function renderLabel(
     })
 
   const children: UiNode[] = []
-  if (lines.wait) {
+  children.push(
+    ui.row(
+      {
+        key: "bough-label-role-row",
+        w: "full",
+        align: "center",
+        gap: 4,
+        justify: right ? "end" : "start",
+      },
+      [
+        ui.text(role, {
+          key: "role",
+          size: 10.5,
+          weight: "semibold",
+          color: roleColor(agent.role),
+          noWrap: true,
+        }),
+        ...(task
+          ? [
+              ui.text(task.id, {
+                key: "task",
+                size: 9.5,
+                color: "text-weaker",
+                mono: true,
+                noWrap: true,
+              }),
+            ]
+          : []),
+      ],
+    ),
+  )
+  if (goal) {
     children.push(
-      row("name", agent.name, { size: 12.5, weight: "semibold", color: paint.name, lineHeight: 16 }),
-      row("wait", lines.wait, { size: 11, weight: "semibold", color: BOUGH.brass, lineHeight: 15 }),
-    )
-    if (lines.detail) {
-      children.push(row("detail", lines.detail, { size: 10.5, color: "text-weak", lineHeight: 14 }))
-    }
-  } else if (lines.sub) {
-    children.push(
-      row("name", agent.name, { size: 12.5, weight: "semibold", color: paint.name, lineHeight: 16 }),
-      row("sub", lines.sub, { size: 11, color: "text-weak", lineHeight: 15 }),
-    )
-  } else {
-    children.push(
-      row("name", agent.name, {
-        size: tone === "done" || tone === "idle" ? 12 : 12.5,
+      row("goal", goal, {
+        size: 12,
         weight: "semibold",
-        color: paint.name,
-        lineHeight: 17,
+        color: tone === "idle" ? "text-weak" : paint.name,
+        lineHeight: 16,
       }),
     )
   }
+  if (lines.wait) {
+    children.push(row("wait", lines.wait, { size: 10.5, weight: "semibold", color: BOUGH.brass, lineHeight: 14 }))
+    if (lines.detail) {
+      children.push(row("detail", lines.detail, { size: 10, color: "text-weak", lineHeight: 13 }))
+    }
+  } else if (lines.sub) {
+    children.push(row("sub", lines.sub, { size: 10.5, color: "text-weak", lineHeight: 14 }))
+  } else if (doing) {
+    children.push(row("doing", doing, { size: 10.5, color: "text-weak", lineHeight: 14 }))
+  }
+  if (showBar) {
+    children.push(
+      ui.row(
+        { key: "bough-label-progress", w: "full", align: "center", gap: 4 },
+        [
+          ui.progressBar({
+            key: "label-bar",
+            grow: 1,
+            value: percent,
+            max: 100,
+            tone: labelTone(tone),
+            height: 3,
+            label: `${role} progress ${percent} percent`,
+          }),
+          ui.text(`${percent}%`, {
+            key: "label-pct",
+            size: 9,
+            color: "text-weaker",
+            mono: true,
+            tabular: true,
+            shrink: true,
+          }),
+        ],
+      ),
+    )
+  }
+
+  // Center the multi-line label on the bead: role, goal, now/detail and progress.
+  const estHeight = 13 + (goal ? 16 : 0) + (lines.wait ? (lines.detail ? 27 : 14) : lines.sub || doing ? 14 : 0) + (showBar ? 11 : 0) + Math.max(0, children.length - 1)
+  const top = Math.round(y - estHeight / 2)
 
   return ui.col(
     {
@@ -232,7 +347,7 @@ function renderLabel(
       gap: 1,
       align: right ? "end" : "start",
       cursor: "pointer",
-      help: nodeHelp(agent),
+      help: nodeHelp(agent, p.snap),
       onPress: view.Handler(() => p.onSelect(agent.sessionID)),
     },
     children,
@@ -365,40 +480,118 @@ export function renderBoughTree(view: View, p: BoughTreeProps): UiNode {
           cursor: "pointer",
           focusable: true,
           role: "button",
-          label: `${agent.name}, coordinator, ${stateTitle(agent.state, agent.waitingOn)}`,
-          help: tooltipText(nodeHelp(agent), pendingLabel ? `${pendingLabel} on the coordinator` : undefined),
+          label: `coordinator, ${stateTitle(agent.state, agent.waitingOn)}`,
+          help: tooltipText(nodeHelp(agent, p.snap), pendingLabel ? `${pendingLabel} on the coordinator` : undefined),
           onPress: view.Handler(() => p.onSelect(agent.sessionID)),
         },
-        [ui.icon("outline-worktree", { key: "bough-hub-icon", size: 28, color: BOUGH.hubIcon })],
+        [
+          ...(hubTone === "working" && !p.reducedMotion
+            ? [
+                ui.box(
+                  {
+                    key: "bough-hub-orbit",
+                    pin: { left: 0, top: 0 },
+                    w: hr * 2,
+                    h: hr * 2,
+                    loop: "spin:4.2",
+                  },
+                  [
+                    ui.box({
+                      key: "bough-hub-orbit-dot",
+                      pin: { left: hr - 2.5, top: -4 },
+                      w: 5,
+                      h: 5,
+                      radius: 2.5,
+                      fill: BOUGH.steel,
+                    }),
+                  ],
+                ),
+              ]
+            : []),
+          ui.icon("outline-worktree", { key: "bough-hub-icon", size: 28, color: BOUGH.hubIcon }),
+        ],
       ),
     )
 
+    const hubSummary = planSummary(p.snap)
+    const hubGoal = agentGoal(agent, p.snap)
+    const hubDoing = agentDoing(agent, p.snap)
+    const hubPct = agentPercent(agent, p.snap)
     overlays.push(
       ui.col(
         {
           key: "bough-hub-label",
-          pin: { left: hx + hr + 14, top: hy - 11 },
+          pin: { left: hx + hr + 14, top: hy - 28 },
           w: Math.max(80, layout.width - (hx + hr + 14) - 18),
           gap: 1,
           cursor: "pointer",
+          help: nodeHelp(agent, p.snap),
           onPress: view.Handler(() => p.onSelect(agent.sessionID)),
         },
         [
-          ui.text(agent.name || "coordinator", {
-            key: "bough-hub-name",
-            size: 13,
-            weight: "semibold",
-            color: "text-strong",
-            noWrap: true,
-            truncate: true,
-          }),
-          ui.text(stateTitle(agent.state, agent.waitingOn), {
-            key: "bough-hub-state",
-            size: 11,
-            color: hubTone === "blocked" ? BOUGH.brass : "text-weak",
-            noWrap: true,
-            truncate: true,
-          }),
+          ui.row({ key: "bough-hub-role-row", w: "full", align: "center", gap: 5 }, [
+            ui.text("coordinator", {
+              key: "bough-hub-name",
+              size: 11,
+              weight: "semibold",
+              color: roleColor("coordinator"),
+              noWrap: true,
+              shrink: true,
+            }),
+            ui.text(stateTitle(agent.state, agent.waitingOn), {
+              key: "bough-hub-state",
+              size: 10,
+              color: hubTone === "blocked" ? BOUGH.brass : "text-weaker",
+              noWrap: true,
+              truncate: true,
+            }),
+          ]),
+          ...(hubGoal
+            ? [
+                ui.text(hubGoal, {
+                  key: "bough-hub-goal",
+                  size: 12,
+                  weight: "semibold",
+                  color: "text-strong",
+                  noWrap: true,
+                  truncate: true,
+                }),
+              ]
+            : []),
+          ...(hubDoing
+            ? [
+                ui.text(hubDoing, {
+                  key: "bough-hub-doing",
+                  size: 10.5,
+                  color: "text-weak",
+                  noWrap: true,
+                  truncate: true,
+                }),
+              ]
+            : []),
+          ...(hubSummary
+            ? [
+                ui.row({ key: "bough-hub-progress", w: "full", align: "center", gap: 5, mt: 1 }, [
+                  ui.progressBar({
+                    key: "bough-hub-bar",
+                    grow: 1,
+                    value: hubPct,
+                    max: 100,
+                    tone: hubSummary.percent >= 100 ? "success" : "accent",
+                    height: 3,
+                    label: `Plan progress ${hubPct} percent`,
+                  }),
+                  ui.text(`${hubPct}%`, {
+                    key: "bough-hub-pct",
+                    size: 9,
+                    color: "text-weak",
+                    mono: true,
+                    tabular: true,
+                    shrink: true,
+                  }),
+                ]),
+              ]
+            : []),
         ],
       ),
     )
@@ -465,9 +658,10 @@ export function renderBoughTree(view: View, p: BoughTreeProps): UiNode {
     if (item.hasChildren) {
       const cx = Math.round(placed.x - placed.r * 0.7)
       const cy = Math.round(placed.y + placed.r * 0.7)
+      const who = agentLabel(agent, p.snap)
       const label = item.collapsed
-        ? `Expand ${item.descendants} hidden agent${item.descendants === 1 ? "" : "s"} under ${agent.name}`
-        : `Collapse agents under ${agent.name}`
+        ? `Expand ${item.descendants} hidden agent${item.descendants === 1 ? "" : "s"} under ${who}`
+        : `Collapse agents under ${who}`
       overlays.push(
         collapseChip(view, agent.sessionID, cx, cy, item.collapsed, item.descendants, label, () =>
           p.onToggleCollapse(agent.sessionID),

@@ -903,3 +903,68 @@ prompt tool list now includes `edit` and `write` alongside the `crew_*` tools. C
 `ef11ed5 allow Crew coordinator to edit its own config so write tools stay available`.
 Existing long-running sessions may still carry the earlier repeated nudge history; a fresh
 message (or new session) now has the tools the coordinator was asking for.
+
+### 2026-12-28: Release 1.3.0 - task plan panel, quieter updates and richer agent tree
+
+Crew is packaged as `opencode-crew@1.3.0`.
+
+**Review of live session `ses_d4815c8c4ffdRO9s3FrvaEcaVr`.** The session finished
+12/12 tasks, yet the panel hid the story:
+
+- the rail's Tasks list showed only a truncated title and five gate ticks — no
+  plan heading, no queued/future tasks, no progress percent and no status detail;
+- every worker, reviewer and QA node was labelled with its session slug
+  (`@stage-0-task-1-scaffold-app-env`, `@review-t-1`, `@qa-t-1`) and said nothing
+  about its goal or progress;
+- the 200-entry feed was mostly noise: 103 `status` lines (`started working`,
+  `Finished working`), 62 `report` snippets and 13 `update`s, with 148 entries
+  from the coordinator alone (mostly chat narration after permissions and small
+  steps);
+- finished agents could carry a stale `presence` note (T-9 reviewer, T-5 QA) and
+  report excerpts could start mid-word (`Finished: ects install with…`,
+  `Finished: n worktree…`);
+- old attempts (T-4 worker/reviewer twice, T-10 reviewer twice) stay in the
+  agent tree as historical sessions.
+
+**Server changes.** `TaskStage` gained `queued`. New `crew_plan({ heading, tasks })`
+stores a one-sentence `planHeading` and creates queued tasks (title, brief,
+role, files); calling it again replaces only still-queued tasks and numbering
+continues after the highest id. `crew_dispatch({ taskID })` starts a planned task
+with its stored title/brief/role/files (unplanned `title` + `brief` still works).
+The coordinator prompt/skill plan first with `crew_plan` and narrate only at real
+milestones; the presence rule and all role skills now ask for `crew_update` only
+when the picture meaningfully changes. The reducer no longer feeds automatic
+execution start/finish status lines or coordinator narration reports (worker
+reports, dispatch, gates, presence updates and failures remain); report
+buffers and hydrated reports trim at a word boundary (`tailReportText`).
+Dispatch/QA feed lines are shorter and name tasks by id + title. The coordinator
+agent's allow list includes `crew_plan`, and tool activity describes it.
+
+**Panel changes.** The rail's task panel now leads with the heading sentence,
+the live milestone headline (`T-4 review round 1 started.`), an overall progress
+bar with done/total and percent, then vertical checklist rows: check / spinner /
+hollow circle / failure icon, wrapped title, percent and mini bar, status text
+(`queued`, `building`, `review running (round 1)`, `review passed — ready to
+merge`, `QA running`, `done + QA passed`, `failed`, `stalled`) and a secondary
+line with active-agent activity, stall/failure reason or merge commit. Agent
+labels use role names + task ids (`reviewer · T-4`) in the tree, inspector,
+drawer, feed, timeline and Needs you cards (raw slugs are replaced in need
+titles). Each tree node shows role + task, goal (task title), now (fresh
+presence, tool activity, final report or task stage) and a mini progress bar +
+percent; the coordinator hub shows the plan heading, its activity and overall
+progress. Working beads pulse with an orbiting dot, blocked badges pulse and
+the plan live dot blinks; all loops respect reduced motion. Label space was
+widened by moving the spines inward (edge 13% clamped 46-96) and spacing
+128-172. Geometry, label, progress, headline and running-state helpers are pure
+and covered by Node tests.
+
+**Verification.** `npm test` passes (303 tests, 0 failures) and `npm run
+typecheck` is clean. New tests cover `crew_plan`, planned dispatch, replanning,
+abandoning queued tasks, report trimming, role labels, task percents/statuses/
+details, headlines, summaries and agent goal/doing/progress on finished,
+stale-presence and legacy truncated data. The new GUI helpers were also run
+against the live snapshot JSON: 12 tasks summarized as `All 12 tasks done.` with
+`done + QA passed` and `merged <sha>` details, role-labelled nodes and readable
+fallback for old mid-word reports. Desktop GUI reload was not restarted in this
+pass; the panel is verified by typecheck, unit tests and snapshot-level helper
+output.

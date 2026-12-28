@@ -117,13 +117,15 @@ function treeVersion(snap: CrewSnapshot, ui: UiState, width: number, height: num
         a.taskID ?? "",
         a.worktree?.branch ?? "",
         a.files.length,
+        a.report ?? "",
+        a.time.endedAt ?? "",
       ].join("~"),
     )
     .join("|")
   const asks = snap.asks.map((a) => `${a.id}:${a.title}`).join(",")
-  return `${snap.rootID}:${snap.version}:${agents}:${asks}:${ui.collapsed.join(",")}:${ui.selectedId ?? ""}:${
-    ui.filter
-  }:${ui.query}:${width}:${height}`
+  return `${snap.rootID}:${snap.version}:${snap.planHeading ?? ""}:${agents}:${asks}:${tasksVersion(snap)}:${ui.collapsed.join(",")}:${
+    ui.selectedId ?? ""
+  }:${ui.filter}:${ui.query}:${width}:${height}`
 }
 
 function drawerVersion(
@@ -157,13 +159,15 @@ function drawerVersion(
     model.actions.join(","),
     model.title,
     model.subtitle,
-    snap.tasks.map((t) => `${t.id}:${t.stage}:${t.health}:${t.attempt}`).join("|"),
+    snap.planHeading ?? "",
+    tasksVersion(snap),
+    a.name,
     busyTaskIDs && busyTaskIDs.size > 0 ? [...busyTaskIDs].sort().join(",") : "",
     ticking ? Math.floor(now / 1000) : "",
   ].join("~")
 }
 
-function inspectorVersion(model: DrawerModel, detailsOpen: boolean): string {
+function inspectorVersion(snap: CrewSnapshot, model: DrawerModel, detailsOpen: boolean): string {
   const a = model.agent
   return [
     a.sessionID,
@@ -172,23 +176,37 @@ function inspectorVersion(model: DrawerModel, detailsOpen: boolean): string {
     a.state,
     a.waitingOn ?? "",
     a.activity,
+    a.presence?.text ?? "",
+    a.presence?.at ?? "",
+    a.report ?? "",
+    a.taskID ?? "",
     a.time.updatedAt,
+    a.time.endedAt ?? "",
+    model.title,
+    tasksVersion(snap),
+    snap.planHeading ?? "",
     detailsOpen ? 1 : 0,
   ].join("~")
 }
 
 function tasksVersion(snap: CrewSnapshot): string {
-  return snap.tasks
+  return `${snap.planHeading ?? ""}|${snap.tasks
     .map((t) =>
       [
         t.id,
         t.title,
         t.stage,
         t.health,
+        t.attempt,
+        t.role ?? "",
         t.workerSessionID ?? "",
+        t.reviewerSessionID ?? "",
+        t.qaSessionID ?? "",
+        t.time.updatedAt,
         t.stalledReason ?? "",
         t.failure ?? "",
         t.review?.verdict ?? "",
+        t.review?.round ?? "",
         t.merge?.commit ?? "",
         t.merge?.notes ?? "",
         t.qa?.status ?? "",
@@ -197,7 +215,7 @@ function tasksVersion(snap: CrewSnapshot): string {
         t.qa?.notes ?? "",
       ].join("~"),
     )
-    .join("|")
+    .join("|")}`
 }
 
 function modelsVersion(snap: CrewSnapshot, open: boolean): string {
@@ -699,12 +717,13 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
       ...(p.onOpenConfig ? { openConfig: p.onOpenConfig } : {}),
     })
     if (needsNode) railItems.push(needsNode)
-    if (snap.tasks.some((t) => t.stage !== "abandoned")) {
-      const tasksNode = view.Memo("bough-tasks-section", tasksVersion(snap), () => {
+    if (snap.tasks.some((t) => t.stage !== "abandoned") || snap.planHeading) {
+      const tasksNode = view.Memo("bough-tasks-section", `${snap.version}:${tasksVersion(snap)}`, () => {
         return (
           renderTaskRail(view, {
             snap,
             onSelectAgent: (sid) => p.onAction({ type: "openAgent", id: sid }),
+            reducedMotion: p.reducedMotion,
           }) ?? ui.col({ key: "bough-tasks-empty" })
         )
       })
@@ -731,7 +750,7 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
     if (selectedModel) {
       const inspectorNode = view.Memo(
         "bough-inspector-section",
-        inspectorVersion(selectedModel, detailsOpen),
+        inspectorVersion(snap, selectedModel, detailsOpen),
         () =>
           renderInspector(view, {
             snap,

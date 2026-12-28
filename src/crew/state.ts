@@ -23,6 +23,8 @@ import type {
 export type RootState = {
   rootID: string
   title: string
+  /** One-sentence plan heading from `crew_plan`. */
+  planHeading?: string
   directory: string
   version: number
   agents: Map<string, AgentNode>
@@ -45,6 +47,17 @@ const OPEN_END = -1
 const MAX_FEED = 200
 const MAX_FILES = 20
 const REPORT_CAP = 300
+
+/** Keep only the last `cap` characters, advancing to a word boundary when the cut lands mid-word. */
+export function tailReportText(value: string, cap = REPORT_CAP): string {
+  if (value.length <= cap) return value
+  let start = value.length - cap
+  if (start > 0 && !/\s/.test(value[start - 1]) && !/\s/.test(value[start])) {
+    const next = value.slice(start).search(/\s/)
+    if (next >= 0 && next < 40) start += next + 1
+  }
+  return value.slice(start).replace(/^\s+/, "")
+}
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -409,7 +422,7 @@ function onExecutionStarted(root: RootState, d: Obj, now: number): boolean {
   agent.time.endedAt = undefined
   agent.time.updatedAt = now
   openSegment(root, sid, "work", now, "Thinking")
-  pushFeed(root, { at: now, sessionID: sid, agentName: agent.name, role: agent.role, kind: "status", text: "started working" })
+  // Deliberately no feed entry: execution start/finish is routine state, not an update.
   return true
 }
 
@@ -499,21 +512,19 @@ function onExecutionSucceeded(root: RootState, d: Obj, now: number): boolean {
   agent.tool = undefined
   agent.waitingOn = undefined
   closeSegments(root, sid, now)
-  let feedText: string
   if (sid === root.rootID) {
     agent.state = "done"
     agent.activity = "Idle"
-    feedText = "Finished working"
   } else {
     agent.state = "idle"
     const excerpt = agent.report ? firstSentence(agent.report) : ""
     agent.activity = excerpt ? `Finished: ${oneLine(excerpt, 120)}` : "Finished"
-    feedText = agent.activity
   }
   const endedAt = now
   agent.time.endedAt = endedAt
   agent.time.updatedAt = now
-  pushFeed(root, { at: now, sessionID: sid, agentName: agent.name, role: agent.role, kind: "status", text: feedText })
+  // No automatic finish feed entry: a worker's report entry (pushed on text end)
+  // and the engine's gate entries already tell the story.
   return true
 }
 
@@ -732,7 +743,7 @@ function onTextDelta(root: RootState, d: Obj, now: number): boolean {
   const piece =
     typeof d.delta === "string" ? d.delta : typeof d.text === "string" ? d.text : typeof d.content === "string" ? d.content : null
   if (piece !== null) {
-    const next = ((agent.report ?? "") + piece).slice(-REPORT_CAP)
+    const next = tailReportText((agent.report ?? "") + piece)
     if (next !== agent.report) {
       agent.report = next
       changed = true
@@ -753,7 +764,7 @@ function onTextEnded(root: RootState, d: Obj, now: number): boolean {
   if (!agent) return false
   let changed = false
   if (typeof d.text === "string" && d.text.trim().length > 0) {
-    const next = d.text.slice(-REPORT_CAP)
+    const next = tailReportText(d.text)
     if (next !== agent.report) {
       agent.report = next
       changed = true
@@ -763,16 +774,15 @@ function onTextEnded(root: RootState, d: Obj, now: number): boolean {
     agent.activity = "Writing reply…"
     changed = true
   }
-  if (agent.report && agent.report.trim().length > 0) {
-    pushFeed(root, {
-      at: now,
-      sessionID: sid,
-      agentName: agent.name,
-      role: agent.role,
-      kind: "report",
-      text: oneLine(firstSentence(agent.report), 140),
-    })
-    changed = true
+  // Worker reports are useful milestones; coordinator narration is noise (its
+  // meaningful updates go through crew_update and the engine's gate entries).
+  if (sid !== root.rootID && agent.report && agent.report.trim().length > 0) {
+    const text = oneLine(firstSentence(agent.report), 140)
+    const top = root.feed[0]
+    if (!top || top.sessionID !== sid || top.kind !== "report" || top.text !== text) {
+      pushFeed(root, { at: now, sessionID: sid, agentName: agent.name, role: agent.role, kind: "report", text })
+      changed = true
+    }
   }
   if (changed) agent.time.updatedAt = now
   return changed
@@ -1241,6 +1251,7 @@ export function buildSnapshot(root: RootState, now: number): CrewSnapshot {
   const snapshot: CrewSnapshot = {
     rootID: root.rootID,
     title: root.title,
+    ...(root.planHeading ? { planHeading: root.planHeading } : {}),
     directory: root.directory,
     version: root.version,
     generatedAt: now,

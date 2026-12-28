@@ -48,6 +48,7 @@ export interface AgentNode {
 }
 
 export type TaskStage =
+  | "queued"
   | "building"
   | "reviewing"
   | "review_passed"
@@ -166,6 +167,8 @@ export type ModelRoleKey = "researcher" | "developer" | "devops" | "reviewer" | 
 export interface CrewSnapshot {
   rootID: string
   title: string
+  /** One-sentence plan heading from `crew_plan` ("I'll build the redesign…"). */
+  planHeading?: string
   directory: string
   version: number
   generatedAt: number

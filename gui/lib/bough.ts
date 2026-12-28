@@ -14,8 +14,8 @@ export const HUB_RADIUS = 36
 
 const MAX_INDENT_LEVEL = 2
 const INDENT_STEP = 22
-const MIN_SPACING = 100
-const MAX_SPACING = 148
+const MIN_SPACING = 128
+const MAX_SPACING = 172
 const BOTTOM_PAD = 48
 
 function clamp(n: number, min: number, max: number): number {
@@ -281,7 +281,7 @@ export function nodeLines(agent: AgentNode): NodeLines {
 // ---------------------------------------------------------------------------
 
 export type BoughTick = "done" | "active" | "ready" | "pending" | "failed"
-export type BoughTaskState = "done" | "active" | "ready" | "failed" | "stalled"
+export type BoughTaskState = "queued" | "done" | "active" | "ready" | "failed" | "stalled"
 
 export interface BoughTaskProgress {
   /** Five ticks: plan, build, review, merge, QA. */
@@ -317,6 +317,7 @@ function failedTickIndex(task: CrewTask): number {
 }
 
 const STAGE_TICKS: Record<string, BoughTick[]> = {
+  queued: tickRow({}),
   building: tickRow({ 0: "done", 1: "active" }),
   reviewing: tickRow({ 0: "done", 1: "done", 2: "active" }),
   review_passed: tickRow({ 0: "done", 1: "done", 2: "done", 3: "ready" }),
@@ -326,6 +327,7 @@ const STAGE_TICKS: Record<string, BoughTick[]> = {
 }
 
 const STAGE_LABELS: Record<string, string> = {
+  queued: "queued",
   building: "building",
   reviewing: "reviewing",
   review_passed: "ready to merge",
@@ -345,6 +347,7 @@ export function taskProgress(task: CrewTask): BoughTaskProgress {
     return { ticks, state: "failed", label }
   }
   const ticks = (STAGE_TICKS[task.stage] ?? TICKS).slice()
+  if (task.stage === "queued") return { ticks, state: "queued", label }
   if (task.stage === "done") return { ticks, state: "done", label }
   if (task.stage === "abandoned") return { ticks, state: "stalled", label }
   if (task.health === "stalled") return { ticks, state: "stalled", label }
@@ -443,7 +446,7 @@ export function boughLayout(input: BoughLayoutInput): BoughLayoutResult {
   const topY = input.hasHub
     ? Math.round(clamp(viewportH * 0.377, forkY + 70, forkY + 106))
     : 88
-  const edge = clamp(Math.round(width * 0.196), 58, 140)
+  const edge = clamp(Math.round(width * 0.13), 46, 96)
   const leftX = edge
   const rightX = width - edge
 

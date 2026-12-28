@@ -308,8 +308,8 @@ test("boughLayout matches the 960×764 Bough board geometry at 652×706", () => 
   const layout = boughLayout({ width: 652, height: 706, hasHub: true, left, right, selectedId: null })
   assert.deepEqual(layout.hub, { x: 326, y: 88, r: 36 })
   assert.equal(layout.forkY, 160)
-  assert.equal(layout.leftX, 128)
-  assert.equal(layout.rightX, 524)
+  assert.equal(layout.leftX, 85)
+  assert.equal(layout.rightX, 567)
   assert.equal(layout.height, 706)
   assert.equal(layout.trunk, "M326 124 V160")
 
@@ -320,12 +320,12 @@ test("boughLayout matches the 960×764 Bough board geometry at 652×706", () => 
       return [p.side, p.x, p.y, p.r]
     }),
     [
-      ["left", 128, 266, 26],
-      ["left", 128, 414, 21],
-      ["left", 128, 562, 19],
-      ["right", 524, 266, 24],
-      ["right", 524, 414, 21],
-      ["right", 524, 562, 19],
+      ["left", 85, 266, 26],
+      ["left", 85, 438, 21],
+      ["left", 85, 610, 19],
+      ["right", 567, 266, 24],
+      ["right", 567, 438, 21],
+      ["right", 567, 610, 19],
     ],
   )
   // blocked branch wins on the left, working branch on the right
@@ -333,9 +333,9 @@ test("boughLayout matches the 960×764 Bough board geometry at 652×706", () => 
   const rightBranch = layout.branches.find((b) => b.side === "right")!
   assert.equal(leftBranch.tone, "blocked")
   assert.equal(rightBranch.tone, "working")
-  assert.equal(leftBranch.d, "M326 160 C326 194 128 168 128 226 V266")
-  assert.equal(rightBranch.d, "M326 160 C326 194 524 168 524 226 V266")
-  assert.deepEqual(layout.spines.map((s) => s.d).sort(), ["M128 266 V562", "M524 266 V562"])
+  assert.equal(leftBranch.d, "M326 160 C326 194 85 168 85 226 V266")
+  assert.equal(rightBranch.d, "M326 160 C326 194 567 168 567 226 V266")
+  assert.deepEqual(layout.spines.map((s) => s.d).sort(), ["M567 266 V610", "M85 266 V610"])
   assert.deepEqual(layout.halos, [])
 })
 
@@ -353,7 +353,7 @@ test("boughLayout tones idle sides neutral and marks the selected halo", () => {
   })
   assert.equal(layout.branches.find((b) => b.side === "left")?.tone, "neutral")
   assert.equal(layout.branches.find((b) => b.side === "right")?.tone, "neutral")
-  assert.deepEqual(layout.halos, [{ x: 524, y: 266, r: 27 }])
+  assert.deepEqual(layout.halos, [{ x: 567, y: 266, r: 27 }])
   // a single node on a side has no vertical spine, just the curved branch
   assert.deepEqual(layout.spines.map((s) => s.side).sort(), ["right"])
 })
@@ -385,14 +385,14 @@ test("boughLayout indents descendants inward and curves sub-branches from their 
     selectedId: null,
   })
   const byId = new Map(layout.placements.map((p) => [p.sessionID, p]))
-  assert.equal(byId.get("w1")?.x, 128)
-  assert.equal(byId.get("c1")?.x, 150)
-  assert.equal(byId.get("g1")?.x, 172)
-  assert.equal(byId.get("c1")?.y, 414)
-  assert.equal(byId.get("g1")?.y, 562)
-  // parent w1 (y 266, r 24) -> c1 (y 414, r 24): gap 100, controls at the midpoint
+  assert.equal(byId.get("w1")?.x, 85)
+  assert.equal(byId.get("c1")?.x, 107)
+  assert.equal(byId.get("g1")?.x, 129)
+  assert.equal(byId.get("c1")?.y, 438)
+  assert.equal(byId.get("g1")?.y, 610)
+  // parent w1 (y 266, r 24) -> c1 (y 438, r 24): controls at the midpoint
   assert.equal(layout.subBranches.length, 2)
-  assert.equal(layout.subBranches[0], "M128 290 C128 340 150 340 150 390")
+  assert.equal(layout.subBranches[0], "M85 290 C85 352 107 352 107 414")
   // the spine only joins the top-level anchor nodes
   assert.deepEqual(layout.spines, [])
 })
@@ -401,10 +401,10 @@ test("boughLayout grows the canvas when a spine cannot fit the viewport", () => 
   const side = (prefix: string): BoughLayoutNodeInput[] =>
     Array.from({ length: 5 }, (_, i) => ({ sessionID: `${prefix}${i}`, tone: "idle" as const, level: 0 }))
   const layout = boughLayout({ width: 652, height: 706, hasHub: true, left: side("l"), right: side("r"), selectedId: null })
-  assert.equal(layout.height, 714)
+  assert.equal(layout.height, 826)
   assert.deepEqual(
     layout.placements.filter((p) => p.side === "left").map((p) => p.y),
-    [266, 366, 466, 566, 666],
+    [266, 394, 522, 650, 778],
   )
 })
 
@@ -414,10 +414,10 @@ test("boughLayout compresses spacing for short panes before scrolling", () => {
   const layout = boughLayout({ width: 652, height: 484, hasHub: true, left: side("l"), right: side("r"), selectedId: null })
   assert.deepEqual(layout.hub, { x: 326, y: 72, r: 36 })
   assert.equal(layout.forkY, 144)
-  assert.equal(layout.height, 484)
+  assert.equal(layout.height, 518)
   assert.deepEqual(
     layout.placements.filter((p) => p.side === "left").map((p) => p.y),
-    [214, 325, 436],
+    [214, 342, 470],
   )
 })
 
@@ -437,8 +437,8 @@ test("boughLayout widens the spine spacing with the tree area", () => {
     right: [{ sessionID: "r1", tone: "idle", level: 0 }],
     selectedId: null,
   })
-  assert.equal(layout.leftX, 140)
-  assert.equal(layout.rightX, 752)
+  assert.equal(layout.leftX, 96)
+  assert.equal(layout.rightX, 796)
   assert.equal(layout.hub.x, 446)
   // no branches when there is no hub
   const noHub = boughLayout({

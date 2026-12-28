@@ -330,6 +330,7 @@ const COORDINATOR_TOOLS = [
   "crew_model",
   "crew_decide",
   "crew_escalate",
+  "crew_plan",
   "crew_dispatch",
   "crew_status",
   "crew_review",

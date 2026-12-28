@@ -53,9 +53,9 @@ answer the coordinator can act on without re-doing your search.
   commands (no `git checkout`, `npm install`, generators, formatters in write
   mode, database writes). If a shell command is needed and denied, say so in
   the findings.
-- **Presence.** Post a short `crew_update` when you start, when you find the
-  cause or change plan, and when you finish (one plain sentence, ≤140
-  characters); never on a timer.
+- **Presence.** Post a short `crew_update` only when the picture meaningfully
+  changes (a real finding, a plan change, or the final result) - never for
+  routine steps or on a timer. One plain sentence, ≤140 characters.
 
 ## Output shape
 
