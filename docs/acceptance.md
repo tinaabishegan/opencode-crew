@@ -1073,11 +1073,11 @@ inspector and Details drawer render the same strand with every moment shown
 and end beads remain, and an empty run says `No narration recorded for this
 run yet.`
 
-**Verification.** `npm test` passes (323 tests, 0 failures) and `npm run
+**Verification.** `npm test` passes (324 tests, 0 failures) and `npm run
 typecheck` is clean. Tests cover reasoning extraction from session context,
-narrative labels with no raw commands/paths/ellipses, edit/verify merging,
-note clause packing, long-session thinning without an overflow placeholder,
-timeline math with `moments`, chapter layout reserve, and `roots.steps` on
-narrative messages. Live verification calls the new `crew.steps` RPC on the
-T-2 developer and T-2 reviewer of the legacy session to confirm reasoning
-commentary is returned by the running host.
+narrative labels with no raw commands/paths/ellipses, noisy-thought fallback,
+edit/verify merging, note clause packing, long-session thinning without an
+overflow placeholder, timeline math with `moments`, chapter layout reserve,
+and `roots.steps` on narrative messages. Live verification calls the new
+`crew.steps` RPC on the T-2 developer, reviewer and QA of the legacy session
+to confirm reasoning commentary is returned by the running host.

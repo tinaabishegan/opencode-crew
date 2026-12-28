@@ -178,7 +178,12 @@ function intentForTool(name: string, input: unknown, status: string | undefined)
 // ---------------------------------------------------------------------------
 
 const TECH_OR_COMMAND =
-  /`|\$|pnpm|npm |npx|yarn |node -e|git |powershell|dcg|select |create table|drop table|set-content|get-content|select-string|test-path|remove-item|new-item|add-content|get-childitem|\.cjs|set_config|stdout|stderr|exit\s+(?:code|\d+)|vitest|tsconfig|require\(|conninfo|\btsx\b|\btsc\b|\.config\.|\.d\.ts|line \d|lines \d/i
+  /`|\$|pnpm|npm |npx|yarn |node -e|git |powershell|dcg|\bselect\b|create table|drop table|set-content|get-content|select-string|test-path|remove-item|new-item|add-content|get-childitem|\.cjs|set_config|stdout|stderr|exit\s+(?:code|\d+)|vitest|tsconfig|require\(|conninfo|\btsx\b|\btsc\b|\.config\.|\.d\.ts|line \d|lines \d|\btemp\b|\bprobe\b|\bbase64\b|here-string|worktree|psql|postgres|app_user|\brls\b|\bdiff\b|\bnode\b|\ball\s+\d+\b|\.\w+\.(?:ts|js|json|sql|md)\b/i
+
+const THOUGHT_LEADING_VERB =
+  /^(?:run|rerun|re-run|check|read|review|inspect|compare|verify|confirm|ensure|test|write|implement|add|update|fix|create|commit|stage|generate|migrate|explore|search|find|trace|prove|validate|audit|keep|use|make|investigate|look|analy[sz]e|prepare|finish|clean|record|report|note|start|continue|walk|go through|double-check|sanity-check)\b/i
+
+const THOUGHT_INTERJECTION = /^(?:wait|actually|hmm|huh|ah|oh|oops|ugh|meh|weird|welp|whoa|okay|ok|alright|interesting|good|great|nice|yes|no|sure)\b/i
 
 function cleanThought(raw: string): string | null {
   const trimmed = raw.trim()
@@ -192,19 +197,31 @@ function cleanThought(raw: string): string | null {
   const sentences = text
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length > 0 && !TECH_OR_COMMAND.test(s))
-  if (sentences.length === 0) return null
-  let out = sentences[0]
-  if (out.length < 28 && sentences[1]) {
-    out = `${out.replace(/[.!?]+$/, "")} — ${sentences[1].replace(/[.!?]+$/, "")}`
-  }
-  if (/^(wait|actually|hmm|huh|ah|oh|oops|weird)\b/i.test(out)) return null
+    .filter((s) => s.length > 0 && !TECH_OR_COMMAND.test(s) && !/:\s*\d/.test(s) && !/^\(?\d+[.)]\s/.test(s))
   const filler = /^(?:okay|ok|good|great|nice|alright|so|now|then|next|well|interesting)[,.:!\s—–-]+/i
   const lead = /^(?:now\s+)?(?:let me|let's|let us|i'll|i will|i'm going to|i am going to|i need to|we need to|need to|we should|we can|time to|time for)\s+/i
-  out = out.replace(filler, "").replace(lead, "").replace(filler, "").replace(lead, "").replace(/[.!?]+$/, "").trim()
-  if (out.length < 14) return null
-  out = out.charAt(0).toUpperCase() + out.slice(1)
-  return clip(out, LABEL_MAX)
+  for (const sentence of sentences) {
+    if (THOUGHT_INTERJECTION.test(sentence)) continue
+    let out = sentence.replace(filler, "").replace(lead, "").replace(filler, "").replace(lead, "").replace(/[.!?]+$/, "").trim()
+    if (out.length < 14 || out.length > LABEL_MAX) continue
+    if (!THOUGHT_LEADING_VERB.test(out)) continue
+    out = out.charAt(0).toUpperCase() + out.slice(1)
+    return out
+  }
+  return null
+}
+
+function packClauses(parts: string[], sep: string): string {
+  let out = ""
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]
+    if (!out && part.length < 8 && i < parts.length - 1) continue
+    if (out && part.length < 8 && i < parts.length - 1) continue
+    const candidate = out ? `${out}${sep}${part}` : part
+    if (candidate.length > LABEL_MAX) return out
+    out = candidate
+  }
+  return out
 }
 
 /** Turn a human crew_update note into one clean narration line without dangling ellipses. */
@@ -217,19 +234,20 @@ function cleanNote(raw: string): string {
   t = t.replace(/\s+on\s+crew\/[^\s;.,]+/i, "").replace(/\s*\([0-9a-f]{7,40}\)/gi, "")
   t = t.replace(/[.;]+$/, "")
   if (t.length <= LABEL_MAX) return t
-  const parts = t
-    .split(/(?<=[.;,!?])\s+|\s+[—–]\s+/)
-    .map((p) => p.trim().replace(/[.;,!?]+$/, ""))
+  const sentences = t
+    .split(/(?<=[.!?])\s+|\s*;\s*|\s+[—–]\s+/)
+    .map((p) => p.trim().replace(/[.!?;,]+$/, ""))
     .filter(Boolean)
-  let out = ""
-  for (const part of parts) {
-    const candidate = out ? `${out} · ${part}` : part
-    if (candidate.length > LABEL_MAX) {
-      return out || clip(part, LABEL_MAX)
-    }
-    out = candidate
-  }
-  return clip(out, LABEL_MAX)
+  const packed = packClauses(sentences, " · ")
+  if (packed && packed.length >= 14) return clip(packed, LABEL_MAX)
+  const clauses = sentences[0]
+    .split(/,\s+/)
+    .map((p) => p.trim().replace(/[.!?;,]+$/, ""))
+    .filter(Boolean)
+  const packedClauses = packClauses(clauses, ", ")
+  if (packedClauses) return clip(packedClauses, LABEL_MAX)
+  if (packed) return clip(packed, LABEL_MAX)
+  return clip(sentences[0], LABEL_MAX)
 }
 
 // ---------------------------------------------------------------------------

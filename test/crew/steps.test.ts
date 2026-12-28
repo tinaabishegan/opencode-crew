@@ -189,6 +189,29 @@ test("stepsFromMessages caps long sessions with commentary beats, never a '+N mo
   assert.equal(steps.some((s) => /more step/i.test(s.label)), false)
 })
 
+test("stepsFromMessages uses clean intent reasoning for verification and falls back on noisy thoughts", () => {
+  const clean = stepsFromMessages([
+    assistant(100, {
+      reasoning: ["Now run the tests to see them fail."],
+      tools: [{ callID: "c1", name: "bash", input: { command: "pnpm test" }, status: "completed" }],
+    }),
+  ])
+  assert.deepEqual(
+    clean.map((s) => [s.kind, s.label]),
+    [["thought", "Run the tests to see them fail"]],
+  )
+  const noisy = stepsFromMessages([
+    assistant(200, {
+      reasoning: ["Ugh. Better write temp file. Let me try with literal paths. Audit.test.ts is not required by the brief."],
+      tools: [{ callID: "c2", name: "bash", input: { command: "pnpm test" }, status: "completed" }],
+    }),
+  ])
+  assert.deepEqual(
+    noisy.map((s) => [s.kind, s.label]),
+    [["shell", "Ran tests"]],
+  )
+})
+
 test("stepsFromMessages cleans long crew_update notes into packed clauses without ellipses", () => {
   const steps = stepsFromMessages([
     assistant(100, {
