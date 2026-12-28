@@ -91,7 +91,8 @@ test("coordinatorPrompt starts with the marker, loads both skills and carries th
     "crew_decide",
     "crew_escalate",
     "devops",
-    "Do not edit files yourself",
+    ".opencode/crew.json",
+    "Do not edit source or other project files yourself",
     "answer directly",
   ]) {
     assert.ok(p.includes(part), `coordinator prompt mentions ${part}`)
@@ -99,7 +100,7 @@ test("coordinatorPrompt starts with the marker, loads both skills and carries th
 })
 
 test("coordinatorAgentDef returns a visible primary Crew agent with read-only orchestration permissions", () => {
-  const def = coordinatorAgentDef()
+  const def = coordinatorAgentDef("D:\\repo")
   assert.equal(COORDINATOR_AGENT_ID, "crew")
   assert.equal(def.id, COORDINATOR_AGENT_ID)
   assert.equal(def.name, "Crew")
@@ -134,12 +135,16 @@ test("coordinatorAgentDef returns a visible primary Crew agent with read-only or
   assert.ok(has("question", "*", "allow"))
   assert.ok(has("shell", "git log *", "allow"))
   assert.ok(has("shell", "git show *", "allow"))
-  assert.ok(has("edit", "**", "deny"), "cannot edit files")
+  assert.ok(has("edit", "**", "deny"), "cannot edit source files")
+  assert.ok(has("edit", "D:/repo/.opencode/**", "allow"), "may create Crew config")
+  assert.ok(has("edit", "D:/repo/.git/info/exclude", "allow"), "may keep Crew config out of git")
+  assert.ok(!has("edit", "D:/repo/src/**", "allow"), "source edits stay denied")
   assert.ok(has("subagent", "*", "deny"), "cannot spawn raw subagents")
   assert.ok(has("shell", "git push *", "deny"), "cannot push")
   assert.ok(!has("edit", "*", "allow"))
   const denyEdit = def.permissions.findIndex((r) => r.action === "edit" && r.effect === "deny")
-  assert.ok(denyEdit > 0, "deny rules follow the base so last match wins")
+  const allowEdit = def.permissions.findIndex((r) => r.action === "edit" && r.effect === "allow")
+  assert.ok(denyEdit > 0 && allowEdit > denyEdit, "edit allow for Crew config follows the deny so last match wins")
 })
 
 test("developer permissions allow edits only inside the worktree, allow safe shell and deny git push", () => {
@@ -302,7 +307,7 @@ test("registerRoles creates hidden role agents, preserves user-defined ones and 
       },
     },
   }
-  await registerRoles(ctx as unknown as Plugin.Context, DEFAULT_CONFIG)
+  await registerRoles(ctx as unknown as Plugin.Context, DEFAULT_CONFIG, { coordinatorRoot: "D:\\repo" })
   assert.deepEqual([...store.keys()].sort(), [
     "crew",
     "crew-developer",
@@ -322,6 +327,11 @@ test("registerRoles creates hidden role agents, preserves user-defined ones and 
   assert.equal(coord.hidden, false)
   assert.ok(String(coord.system).startsWith(COORDINATOR_MARKER))
   assert.ok(Array.isArray(coord.permissions) && coord.permissions.length > 0)
+  const coordPerms = coord.permissions as Array<{ action: string; resource: string; effect: string }>
+  assert.ok(
+    coordPerms.some((r) => r.action === "edit" && r.resource === "D:/repo/.opencode/**" && r.effect === "allow"),
+    "registered coordinator may edit Crew config at the checkout root",
+  )
   // User-defined agent with the same id is preserved untouched.
   assert.deepEqual(store.get("crew-qa"), {
     id: "crew-qa",

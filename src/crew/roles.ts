@@ -58,6 +58,8 @@ export type CrewAgentDef = RoleAgentDef | CoordinatorAgentDef
 export interface RoleOptions {
   /** Absolute root of a developer's task worktree; edits are allowed only under it. */
   worktreeRoot?: string
+  /** Absolute root of the coordinator's checkout; the Crew agent may edit only Crew config there. */
+  coordinatorRoot?: string
 }
 
 const ROLE_META: Record<RoleKey, { name: string; description: string; color: string }> = {
@@ -337,11 +339,25 @@ const COORDINATOR_TOOLS = [
 ] as const
 
 /**
+ * Crew config paths the coordinator may edit itself so the edit/write tools
+ * exist for setting up `.opencode/crew.json` (and keeping it out of git).
+ * Source edits stay denied and must go through dispatched workers.
+ */
+function coordinatorEditAllows(coordinatorRoot: string): PermissionRule[] {
+  const norm = coordinatorRoot.replace(/\\/g, "/").replace(/\/+$/, "")
+  return [
+    { action: "edit", resource: `${norm}/.opencode/**`, effect: "allow" },
+    { action: "edit", resource: `${norm}/.git/info/exclude`, effect: "allow" },
+  ]
+}
+
+/**
  * Read-only orchestrator rules: `* ask` base, the coordinator's own `crew_*`
  * tools, skills, reads, web and read-only git are allowed; edits, direct
- * subagents and `git push` are denied outright (last match wins).
+ * subagents and `git push` are denied outright (last match wins), except
+ * Crew config files under the coordinator root.
  */
-function coordinatorPermissions(): PermissionRule[] {
+function coordinatorPermissions(coordinatorRoot?: string): PermissionRule[] {
   const toolAllows: PermissionRule[] = COORDINATOR_TOOLS.map((action) => ({ action, resource: "*", effect: "allow" }))
   return [
     ASK_ALL,
@@ -353,6 +369,7 @@ function coordinatorPermissions(): PermissionRule[] {
     ...toolAllows,
     ...shellAllow([...GIT_READ]),
     EDIT_DENY_ALL,
+    ...(coordinatorRoot ? coordinatorEditAllows(coordinatorRoot) : []),
     ...GIT_PUSH_DENY,
     NO_SUBAGENT,
   ]
@@ -361,9 +378,10 @@ function coordinatorPermissions(): PermissionRule[] {
 /**
  * Visible primary agent: selecting Crew in the agent picker makes a normal
  * request run the coordinator loop without `/ship`. It is an orchestrator,
- * not an editor: read-only in the checkout, no direct subagents, no push.
+ * not an editor: source is read-only, only Crew config may be edited, no
+ * direct subagents, no push.
  */
-export function coordinatorAgentDef(): CoordinatorAgentDef {
+export function coordinatorAgentDef(coordinatorRoot?: string): CoordinatorAgentDef {
   return {
     id: COORDINATOR_AGENT_ID,
     name: "Crew",
@@ -373,7 +391,7 @@ export function coordinatorAgentDef(): CoordinatorAgentDef {
     mode: "primary",
     system: coordinatorPrompt(),
     color: "#06b6d4",
-    permissions: coordinatorPermissions(),
+    permissions: coordinatorPermissions(coordinatorRoot),
   }
 }
 
@@ -415,7 +433,7 @@ function isCrewOwned(agent: { hidden?: boolean; system?: string }): boolean {
  * otherwise the user's own definition is preserved.
  */
 export async function registerRoles(ctx: Plugin.Context, config: CrewConfig, options: RoleOptions = {}): Promise<void> {
-  const defs: CrewAgentDef[] = [...roleAgentDefs(config, false, options), coordinatorAgentDef()]
+  const defs: CrewAgentDef[] = [...roleAgentDefs(config, false, options), coordinatorAgentDef(options.coordinatorRoot)]
   await ctx.agent.transform((editor) => {
     for (const def of defs) {
       const existing = editor.get(def.id) as unknown as { hidden?: boolean; system?: string } | undefined

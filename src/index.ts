@@ -234,7 +234,7 @@ export default Plugin.define({
     const { config, errors: configErrors } = await loadCrewConfig(deps.readFile, ctx.location.directory)
     for (const line of configErrors) deps.log.warn(`crew.json: ${line}`)
     try {
-      await registerRoles(ctx, config)
+      await registerRoles(ctx, config, { coordinatorRoot: ctx.location.directory })
     } catch (err) {
       deps.log.warn(`role agent registration failed: ${errorText(err)}`)
     }

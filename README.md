@@ -16,7 +16,7 @@ Crew never records tokens, cost or usage — there are no such fields in the sna
 
 ## Install
 
-Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.2.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
+Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.2.1`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
 
 ```sh
 opencode plugin add 'github:tinaabishegan/opencode-crew#main'
@@ -38,7 +38,7 @@ Once the package is on npm, the equivalent install is `opencode plugin add openc
 
 - **From source while developing:** point the global `plugins` entry at the checkout (`"D:\\workbase\\plugin"` or `"D:/workbase/plugin"`), or close Desktop and launch a fresh instance with `opencode-desktop --plugin-dir D:\workbase\plugin` (and `--plugin-hot` to reload the GUI half in place on save). The app is single-instance — a second launch only focuses the existing window. The plugin needs no local `node_modules`; the host supplies `@opencode/plugin` and `@opencode/ui`, and TypeScript is executed directly.
 - **Per project:** nothing has to be installed per project. A project may add an optional `.opencode/crew.json` (see [Configuration](#configuration)).
-- **Agents:** Crew registers six agents. The visible primary **Crew** agent (`crew`, `mode: "primary"`) appears in the agent picker next to Build and Plan; selecting it makes ordinary requests run the coordinator workflow without `/ship`, and it is read-only in your checkout (no edits, no direct subagents, no `git push`; its work goes through `crew_*` tools and dispatched workers). Five hidden role agents — `crew-researcher`, `crew-developer`, `crew-devops`, `crew-reviewer`, `crew-qa` — use `hidden: true`, `mode: "subagent"`, and explicit permission rules. A user-defined agent with id `crew` is preserved, not overwritten.
+- **Agents:** Crew registers six agents. The visible primary **Crew** agent (`crew`, `mode: "primary"`) appears in the agent picker next to Build and Plan; selecting it makes ordinary requests run the coordinator workflow without `/ship`. Its source edits are denied in your checkout — it may edit only `.opencode/crew.json` (and `.git/info/exclude`) for Crew setup — and it has no direct subagents and no `git push`; code work goes through `crew_*` tools and dispatched workers. Five hidden role agents — `crew-researcher`, `crew-developer`, `crew-devops`, `crew-reviewer`, `crew-qa` — use `hidden: true`, `mode: "subagent"`, and explicit permission rules. A user-defined agent with id `crew` is preserved, not overwritten.
 
 ## Quick start
 

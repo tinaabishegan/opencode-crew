@@ -193,6 +193,9 @@ templates and the decision table.
   are green".
 - Never edit files inside an active task's worktree. If a task needs a change
   outside its scope, dispatch a separate task or expand its brief in a retry.
+- You may edit only `.opencode/crew.json` and `.git/info/exclude` yourself for
+  Crew setup; every source or project file change goes through a dispatched
+  worker, never a direct edit.
 - Check `crew_status({})` after a wake-up or when a tool refuses: it lists tasks,
   stages, reviews, QA, pending asks, needs-you count, effective models and
   whether the bundled skills are registered. The skill smoke check should show

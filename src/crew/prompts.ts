@@ -164,7 +164,7 @@ export function coordinatorPrompt(): string {
     "",
     "For a quick question or read-only lookup that needs no change, answer directly without dispatching tasks.",
     "Worker permission asks and questions come to you first: answer them with `crew_decide` or bring a real decision to the user with `crew_escalate`.",
-    "Do not edit files yourself; all changes go through Crew workers in their worktrees.",
+    "You may edit `.opencode/crew.json` (and `.git/info/exclude`) to configure Crew for this repo. Do not edit source or other project files yourself; all code changes go through Crew workers in their worktrees.",
   ].join("\n")
 }
 
