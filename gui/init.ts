@@ -57,6 +57,10 @@ interface PanelState {
   hiddenNeeds: Set<string>
   /** Task ids whose retry/abandon RPC is in flight (drawer buttons disabled). */
   pendingTaskActs: Set<string>
+  /** Runtime: the Overview search + filter strip is open. */
+  searchOpen: boolean
+  /** Runtime: the full agent detail view replaces the Bough tree. */
+  detailsOpen: boolean
 }
 
 export default plugin.defineWindow((ctx) => {
@@ -121,12 +125,16 @@ export default plugin.defineWindow((ctx) => {
     if (!sid) return
     const st = panels.get(sid)
     if (!st) return
-    if (st.ui.drawerOpen) {
+    if (st.detailsOpen) {
+      st.detailsOpen = false
+    } else if (st.ui.drawerOpen) {
+      st.detailsOpen = false
       st.ui = reduceUi(st.ui, { type: "closeDrawer" })
     } else {
       if (searchEditor.Text() !== "") searchEditor.SetText("")
       if (st.ui.query !== "") st.ui = reduceUi(st.ui, { type: "query", query: "" })
       if (st.ui.filter !== "all") st.ui = reduceUi(st.ui, { type: "filter", filter: "all" })
+      st.searchOpen = false
     }
     uiStore.Set(sid, persistableUi(st.ui))
     searchEditor.Blur()
@@ -153,6 +161,8 @@ export default plugin.defineWindow((ctx) => {
         feedLastSeenAt: 0,
         hiddenNeeds: new Set<string>(),
         pendingTaskActs: new Set<string>(),
+        searchOpen: false,
+        detailsOpen: false,
       }
       panels.set(sessionId, st)
     }
@@ -440,7 +450,9 @@ export default plugin.defineWindow((ctx) => {
     title: "Crew",
     description: "Crew Mission Control",
     icon: "outline-worktree",
-    width: 380,
+    // About half a 1920 display: the Bough board's rail + twin-spine tree.
+    width: 960,
+    wide: true,
     // The tab shows how many human-facing items wait for the user: "Crew (2)".
     tabTitle: (sessionId: string) => {
       const snap = snapshotFor(sessionId)
@@ -492,11 +504,26 @@ export default plugin.defineWindow((ctx) => {
         panelHeight: props.height,
         panelWidth: props.width,
         searchEditor,
+        searchOpen: st.searchOpen,
+        detailsOpen: st.detailsOpen,
+        onSearchOpen: (open: boolean) => {
+          if (st.searchOpen === open) return
+          st.searchOpen = open
+          changed.Fire()
+        },
+        onDetails: (open: boolean) => {
+          const next = open && st.ui.drawerOpen && st.ui.selectedId !== null
+          if (st.detailsOpen === next) return
+          st.detailsOpen = next
+          changed.Fire()
+        },
         segments: st.segments,
         timelineHover: st.timelineHover,
         feedUnseen: unseen,
         onAction: (action: UiAction) => {
           st.ui = reduceUi(st.ui, action)
+          // The full detail view only lives on Overview with a selected agent.
+          if (!st.ui.drawerOpen || st.ui.tab !== "overview") st.detailsOpen = false
           // Persist the plain slice per session (never the snapshot).
           uiStore.Set(sessionId, persistableUi(st.ui))
           changed.Fire()

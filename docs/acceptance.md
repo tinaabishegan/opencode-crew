@@ -669,3 +669,79 @@ V2 permission action names (R3); QA browser permission enforced session-scoped (
 surface is Playwright via shell (R5); worktree removal best-effort on Windows (R6); Windows
 GUI `--plugin-index` has no stdout so live GUI verification uses the real window, snapshot RPC
 and screenshots (R7); `skill.list()` returns `{ location, data }` (R8).
+
+## Addendum — 2026-12-28: Bough panel redesign
+
+The real Overview GUI (`gui/view/*`, `gui/init.ts`) was replaced with the **F — Bough** board
+(`docs/ui-concepts/more.html`): 960 pt wide panel (`AddPanel({ width: 960, wide: true })`), a
+58 pt header (title, live dot, underline tabs, search and models buttons), a 308 pt left rail
+(warm Needs-you card with no timers, Tasks rows with five gate ticks, compact inspector pinned
+at the bottom) beside the Bough tree (coordinator hub with pending-decisions badge, curved
+branches into two spines, state-coloured/radius beads, nested sub-branches, canvas halos and a
+`−` / `+N` collapse chip). Pure logic and geometry live in `gui/lib/bough.ts`; the tree canvas in
+`gui/view/BoughTree.ts`, the rail sections in `gui/view/Rail.ts`, the decision card in
+`gui/view/NeedsYou.ts`, and the panel root in `gui/view/Overview.ts`. `gui/view/AgentTree.ts`
+was removed.
+
+**Automated.** `npm test`: **270 pass, 0 fail** (including 19 Bough tests in
+`test/gui/bough.test.ts`: rail/tree widths, tones and radii, node wording and blocked-prefix
+stripping, descendant counts, column split / nesting / filtering / collapse, mockup-exact
+geometry, branches/spines/sub-branches/halos, empty-tree no-dangling-trunk, short-pane
+compression, task progress for every stage and failure, pending-decision label);
+`npm run typecheck` (root + gui): clean.
+
+**Live pass (real OpenCode Desktop window, real plugin tab, plugin reloaded from source).**
+The Crew tab was opened in the right side region (`Toggle review` / panel picker / titlebar
+pill). At 100% zoom the host gave a 1038 × 913 pane (rail 308, tree 730, body 855 after the
+58 pt header); the persisted acceptance-run snapshot (13 agents: 10 idle + 3 failed; 3 done
+tasks; 0 needs) rendered all six rows and all 13 beads inside the viewport. Exercised live:
+
+- node click → selection halo drawn in canvas + compact inspector in the rail (name,
+  `role · State`, what line, Open chat, Stop, details toggle);
+- inspector details toggle → full DetailDrawer replaces the tree in the right pane; the X and
+  Escape both return to the tree with the selection kept;
+- Escape chain: details → selection → search/filter; `ArrowDown` selected the hub and showed
+  its halo + inspector; `n`/`N` need cycling kept working;
+- `/` and the header search button open the search/filter strip; typing `review` + Enter
+  filtered the tree to the four matching agents (two per side, spaced at max gap, hub kept at
+  the crown); the `Needs you` filter with no matches showed only the hub and the calm empty
+  message; Esc and the × clear the strip;
+- hub collapse chip toggled the tree to the hub alone with a `+12` chip and back;
+- the header `…` button toggled the Models card in the rail (neutral `from session` label);
+- Timeline and Feed tabs rendered at the wide panel size; Overview restored afterwards.
+
+**Synthetic fixture pass (temporary, not committed).** To visually verify states the persisted
+snapshot no longer holds, a throwaway snapshot (9 agents: blocked-on-coordinator, blocked-on-
+user, two thinking/tool workers, done, idle, and a level-1 child; 3 needs — escalation,
+permission, config; 4 tasks — done, building, review_passed, failed(QA); 1 pending ask) was
+served for the fixture session through a temporary override that was removed before this
+commit. Verified on screen: the warm decision card with its three block kinds (diamond,
+title, agentName, detail, primary/quiet/plain buttons, dismiss `×` only for the escalation),
+`Crew (3)` tab count, hub badge `◆ 1 decision waiting`, brass blocked beads with dot ring and
+stripped question / approval lines, steel working beads with dot ring and activity line,
+sage done beads with check badge, dim idle beads, curved sub-branch to the nested child, task
+ticks in done / active / ready / failed colours and glyphs, and the inspector showing the
+stripped what line.
+
+**Bugs found and fixed during live verification.**
+
+- The working-bead pulse used `loop: "blink:3.4s:0.1"`; the host parser rejected `"3.4s"`
+  (`is not a number`) and the panel hit the render error boundary the moment any agent was
+  working/tool. Fixed to `loop: "blink:3.4:0.1"`.
+- The trunk was drawn even with no visible branches (hub collapsed or empty filter result),
+  leaving a dangling stem. Now only drawn when a spine has beads; covered by a test.
+- The search strip reserved 41 pt in the tree geometry but renders 55 pt; corrected so the
+  canvas fits the viewport with the strip open.
+- Blocked detail lines did not strip the engine's `Waiting on coordinator:` / `Asking you:`
+  prefixes; extended the prefix list and added tests. The inspector's what line now uses the
+  stripped detail.
+- Active filter chips and the Models `from session` label used the host teal accent; moved to
+  BOUGH graphite (`selectedHalo` outline, neutral text) so brass/sage/steel stay meaningful.
+- The active tab's host `selected` fill was replaced by the underline-only mockup treatment
+  (the accessible label carries `, selected`).
+
+**Known limits of this pass.** No need or blocked agent was produced live in this pass (the
+persisted snapshot is historical); those visuals were checked with the synthetic fixture
+above and by unit tests, not by a new live `/ship` run. The panel geometry at widths narrower
+than the 1038 px pane was not exercised live (covered by layout tests: 308 pt rail ≥ 860,
+proportional rail below; tree 652 at the 960 spec; short panes compress then scroll).
