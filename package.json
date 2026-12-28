@@ -1,0 +1,40 @@
+{
+  "name": "opencode-crew",
+  "version": "0.1.0",
+  "description": "Crew: Mission Control for multi-agent work in OpenCode — live agent tree, escalation ladder, gated worktree workflow with review, merge and QA.",
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "crew",
+    "multi-agent",
+    "subagents",
+    "mission-control",
+    "worktree",
+    "orchestration",
+    "code-review",
+    "qa"
+  ],
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./rpc": "./src/rpc.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "skills",
+    "gui"
+  ],
+  "scripts": {
+    "test": "node --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p gui/tsconfig.json"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "typescript": "^5.8"
+  }
+}
