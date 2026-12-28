@@ -865,3 +865,41 @@ expected denies (`edit **`, `shell git push`, `shell git push *`, `subagent *`, 
 trailing `browser *` and `skill browser` rules). The other five hidden Crew roles remain
 registered. A live session using the Crew agent to run a full task was not part of this pass;
 the prompt and permissions are verified by the live agent list and the tests.
+
+### 2026-12-28: Release 1.2.1 — fix Crew coordinator stopping before dispatch
+
+Crew is packaged as `opencode-crew@1.2.1`.
+
+**Incident.** In session `ses_d4815c8c4ffdRO9s3FrvaEcaVr` (agent `crew`, repo
+`D:\workbase\saas\people-ops-recruiting`) the coordinator moved the session to the repo, read
+`.git/info/exclude`, then repeatedly ended turns with no visible output; the host sent "Your
+previous response had no visible output" nudges and the assistant only produced text such as
+"I'm continuing now — creating the Crew config…" without dispatching.
+
+**Root cause.** The Crew agent's permissions denied all edits (`edit ** deny`) with no allowed
+paths, so the live prompt tool list (from `/api/experimental/session/<id>/context/usage`) had
+20 tools including `crew_*`, `read`, `shell`, `execute` but **no `edit` or `write` tool**.
+The coordinator reasoning in the session (`msg_2bb214dc…`, `msg_2bb22820…`) planned to create
+`.opencode/crew.json` and append `.opencode/` to `.git/info/exclude` using `write`/`edit`;
+those responses came back `finish=stop` with empty content (output 250) and looped through the
+synthetic nudges. The read-only agent could not perform the config edit it needed for Crew
+setup.
+
+**Fix.** `coordinatorAgentDef(coordinatorRoot)` now adds two edit allows after the generic
+`edit ** deny` (last match wins): `<root>/.opencode/**` and `<root>/.git/info/exclude`.
+`registerRoles` passes `ctx.location.directory` as `coordinatorRoot`; source and all other
+project paths stay denied, and the coordinator prompt and `crew-orchestrate` skill now state
+that only `.opencode/crew.json` and `.git/info/exclude` may be edited directly. Once any edit
+path is allowed, the host exposes `edit`/`write` (and denied paths return permission errors
+instead of the model trying to call a missing tool). Tests pin the config-only allows, the
+deny-before-allow ordering, and that `D:/repo/src/**` stays denied.
+
+**Verification.** `npm test` passes (286 tests, 0 failures) and `npm run typecheck` is clean.
+After `opencode plugin update 'github:tinaabishegan/opencode-crew#main'`, live checks:
+`/api/agent?location[directory]=D:\workbase\saas\people-ops-recruiting` shows `crew` with edit
+rules `deny **; allow D:/workbase/saas/people-ops-recruiting/.opencode/**; allow
+D:/workbase/saas/people-ops-recruiting/.git/info/exclude`, and the existing session's live
+prompt tool list now includes `edit` and `write` alongside the `crew_*` tools. Committed as
+`ef11ed5 allow Crew coordinator to edit its own config so write tools stay available`.
+Existing long-running sessions may still carry the earlier repeated nudge history; a fresh
+message (or new session) now has the tools the coordinator was asking for.
