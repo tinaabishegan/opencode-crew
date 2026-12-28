@@ -827,3 +827,41 @@ DevOps task was not part of this pass; role routing, permissions and gates are c
 
 **Still open.** npm publish of `opencode-crew` remains blocked on npm login/account; GitHub is
 the working distribution path.
+
+### 2026-12-28: Release 1.2.0 — visible Crew primary agent
+
+Crew is packaged as `opencode-crew@1.2.0` (`package.json`, `package-lock.json` root and
+`packages[""]`, `gui/plugin.toml`).
+
+**What it adds.** A sixth registered agent, `crew` (name **Crew**), is a visible primary agent
+in the agent picker alongside Build and Plan. Selecting it and typing a normal request runs the
+Crew coordinator workflow without `/ship`; pure questions may be answered directly. Its system
+prompt starts with `You are the Crew coordinator.`, loads `@crew-orchestrate` and
+`@crew-verify`, and carries the same numbered loop as `/ship` (shared helper keeps them in
+sync). Its permissions are a `* ask` base with allows for `crew_update`, `crew_model`,
+`crew_decide`, `crew_escalate`, `crew_dispatch`, `crew_status`, `crew_review`, `crew_merge`,
+`crew_retry`, `crew_abandon`, `skill crew-*`, read/glob/grep, webfetch/websearch, `question`
+and read-only git shell commands; then denies for edit (`**`), `git push`/`git push *` and
+subagents (`*`). The coordinator therefore cannot edit files or spawn raw subagents; all work
+goes through Crew workers. Ownership detection recognises role agents (hidden + `@crew-`) and
+the coordinator (`COORDINATOR_MARKER` prefix), so a user-defined agent with id `crew` is
+preserved while a Crew-owned one refreshes on reload. `/ship` is unchanged.
+
+**Verification.** `npm test` passes (286 tests, 0 failures) and `npm run typecheck` is clean.
+Added tests cover the coordinator prompt (marker, skills, full loop, direct-answer and no-edit
+rules), `coordinatorAgentDef()` shape and permissions, registration alongside the five hidden
+roles, preserving a user-defined `crew` agent, and refreshing a Crew-owned coordinator. Spec
+and plan: `docs/superpowers/specs/2026-12-28-crew-agent-design.md`,
+`docs/superpowers/plans/2026-12-28-crew-agent.md`. Committed as
+`60092f8 add visible Crew primary agent for coordinator workflow` on `main`.
+
+**Verified live.** After `opencode plugin update 'github:tinaabishegan/opencode-crew#main'`,
+the running host reports `crew` active from `github:tinaabishegan/opencode-crew#main` at
+`60092f878d33b35804cdd7e29da1097499b6f023` with server, rpc and gui features; the GUI manifest
+resolves to the cache copy with `plugin.toml` version `1.2.0`. The host agent list (`/api/agent`)
+contains 13 agents including `crew`: name `Crew`, mode `primary`, hidden `false`, colour
+`#06b6d4`, the coordinator system prompt, all ten coordinator `crew_*` tool allows, and the
+expected denies (`edit **`, `shell git push`, `shell git push *`, `subagent *`, plus the host's
+trailing `browser *` and `skill browser` rules). The other five hidden Crew roles remain
+registered. A live session using the Crew agent to run a full task was not part of this pass;
+the prompt and permissions are verified by the live agent list and the tests.
