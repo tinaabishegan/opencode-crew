@@ -11,20 +11,18 @@ import {
   type ChronoPhaseState,
   type ChronoRow,
 } from "../lib/chronology.ts"
-import { agentDoing, agentPercent, planSummary, roleDisplayName } from "../lib/plan.ts"
+import { agentDoing, planSummary, taskDisplayTitle } from "../lib/plan.ts"
 import { agentBeadTimeline } from "../lib/beads.ts"
-import { BOUGH, roleColor, roleIcon, stateTitle, tooltipText } from "../theme.ts"
+import { CREW, roleBlockFill, roleIcon, stateTitle, tooltipText } from "../theme.ts"
 import { beadListHeight, renderBeadList } from "./Beads.ts"
 
-/** Fixed padding/header height added below the phase cards for the selected agent's bead strand. */
+/** Padding and header height added below the phase cards for the selected agent's bead strand. */
 const EXPANDED_BEAD_PAD_H = 46
 
 /**
  * Chronological Overview: the third dimension is time. Tasks are chapters in
- * the order they ran (top → bottom); the left spine is overall progress
- * (0% → 100%); each chapter lays out its worker → reviewer → QA phases left →
- * right at the time they happened. The sticky header keeps the coordinator,
- * plan heading, live headline and overall progress bar aligned with the spine.
+ * the order they ran (top to bottom); the left spine is overall progress; each
+ * chapter lays out worker → reviewer → QA as solid role color blocks.
  */
 
 export interface ChronologyProps {
@@ -40,91 +38,57 @@ export interface ChronologyProps {
   onSelect(sessionID: string): void
 }
 
-interface RowPaint {
-  disc: Color
-  stroke: Color
-  icon: Color
-  accent: Color
-  title: Color
-  bar: "accent" | "success" | "warning" | "danger" | "neutral"
+interface RowVisual {
+  fill: Color
+  tint: Color
+  border: Color
+  text: Color
+  bar: Color
 }
 
-function rowPaint(state: ChronoRow["state"]): RowPaint {
+function rowVisual(state: ChronoRow["state"]): RowVisual {
   switch (state) {
     case "done":
       return {
-        disc: BOUGH.sageDisc,
-        stroke: BOUGH.sageStroke,
-        icon: BOUGH.sageIcon,
-        accent: BOUGH.sage,
-        title: "text-base",
-        bar: "success",
+        fill: CREW.doneDeep,
+        tint: CREW.doneTint,
+        border: CREW.doneBorder,
+        text: CREW.doneText,
+        bar: CREW.doneBright,
       }
     case "active":
       return {
-        disc: BOUGH.steelDisc,
-        stroke: BOUGH.steelLine,
-        icon: BOUGH.steelIcon,
-        accent: BOUGH.steel,
-        title: "text-strong",
-        bar: "accent",
+        fill: CREW.active,
+        tint: CREW.activeTint,
+        border: CREW.activeBorder,
+        text: CREW.activeText,
+        bar: CREW.activeBright,
       }
     case "failed":
       return {
-        disc: BOUGH.failedDisc,
-        stroke: BOUGH.failedStroke,
-        icon: "status-danger",
-        accent: "status-danger",
-        title: "text-strong",
-        bar: "danger",
+        fill: CREW.danger,
+        tint: CREW.dangerTint,
+        border: CREW.dangerBorder,
+        text: CREW.dangerText,
+        bar: CREW.danger,
       }
     case "stalled":
       return {
-        disc: BOUGH.brassDisc,
-        stroke: BOUGH.brassStroke,
-        icon: BOUGH.brass,
-        accent: BOUGH.brass,
-        title: "text-strong",
-        bar: "warning",
+        fill: CREW.warnDeep,
+        tint: CREW.warnTint,
+        border: CREW.warnBorder,
+        text: CREW.warnText,
+        bar: CREW.warn,
       }
     case "queued":
     default:
       return {
-        disc: BOUGH.idleDisc,
-        stroke: BOUGH.idleStroke,
-        icon: BOUGH.idleIcon,
-        accent: BOUGH.steel,
-        title: "text-weak",
-        bar: "neutral",
+        fill: CREW.queued,
+        tint: CREW.queuedTint,
+        border: CREW.queuedBorder,
+        text: CREW.queuedText,
+        bar: CREW.queued,
       }
-  }
-}
-
-function phaseStateColor(state: ChronoPhaseState): Color {
-  switch (state) {
-    case "done":
-      return BOUGH.sage
-    case "active":
-      return BOUGH.steel
-    case "failed":
-      return "status-danger"
-    case "queued":
-    default:
-      return "text-weaker"
-  }
-}
-
-function phaseConnectorColor(state: ChronoPhaseState): Color {
-  switch (state) {
-    case "done":
-      return BOUGH.sageTick
-    case "active":
-      return BOUGH.steelLine
-    case "failed":
-      return BOUGH.failedStroke
-    case "queued":
-    default:
-      return BOUGH.spine
   }
 }
 
@@ -143,11 +107,6 @@ function phaseIcon(phase: ChronoPhase): IconName {
     default:
       return "code"
   }
-}
-
-function phaseRoleColor(phase: ChronoPhase): Color {
-  const role = (phase.agent?.role ?? phase.role) as Role
-  return roleColor(role)
 }
 
 function rowMatches(row: ChronoRow, filter: AgentFilter, query: string): boolean {
@@ -173,24 +132,50 @@ function rowMatches(row: ChronoRow, filter: AgentFilter, query: string): boolean
   return haystack.includes(q)
 }
 
-function renderPhaseGlyph(phase: ChronoPhase, reducedMotion?: boolean): UiNode {
-  if (phase.state === "active") {
-    if (!reducedMotion) return ui.loader({ key: "phase-glyph", size: 11, label: `${phase.role} working` })
-    return ui.icon("refresh", { key: "phase-glyph", size: 11, color: BOUGH.steel })
+function phaseStateLabel(state: ChronoPhaseState): string {
+  switch (state) {
+    case "done":
+      return "done"
+    case "active":
+      return "working"
+    case "failed":
+      return "failed"
+    case "queued":
+    default:
+      return "queued"
   }
+}
+
+function renderPhaseStamp(phase: ChronoPhase, reducedMotion?: boolean): UiNode {
   if (phase.state === "done") {
-    return ui.icon("check", { key: "phase-glyph", size: 11, color: BOUGH.sage })
+    return ui.box(
+      {
+        key: "card-stamp",
+        w: 20,
+        h: 20,
+        radius: 10,
+        fill: "#00000038",
+        align: "center",
+        justify: "center",
+        shrink: false,
+      },
+      [ui.icon("check", { key: "card-check", size: 11, color: "#ffffff" })],
+    )
+  }
+  if (phase.state === "active") {
+    if (!reducedMotion) return ui.loader({ key: "card-loader", size: 12, label: `${phase.role} working` })
+    return ui.icon("refresh", { key: "card-status", size: 12, color: "#ffffff" })
   }
   if (phase.state === "failed") {
-    return ui.icon("circle-x", { key: "phase-glyph", size: 11, color: "status-danger" })
+    return ui.icon("circle-x", { key: "card-status", size: 13, color: "#ffffff" })
   }
   return ui.box({
-    key: "phase-glyph",
-    w: 7,
-    h: 7,
-    radius: 3.5,
-    border: BOUGH.steelLine,
-    borderWidth: 1.2,
+    key: "card-status",
+    w: 10,
+    h: 10,
+    radius: 5,
+    border: CREW.queuedText,
+    borderWidth: 1.5,
     shrink: false,
   })
 }
@@ -205,103 +190,83 @@ function renderPhaseCard(
   p: ChronologyProps,
 ): UiNode {
   const agent = phase.agent
-  const color = phaseRoleColor(phase)
-  const dim = phase.state === "queued"
   const selected = Boolean(agent && selectedId === agent.sessionID)
+  const colored = phase.state === "done" || phase.state === "active" || phase.state === "failed"
+  const fill: Color =
+    phase.state === "failed"
+      ? CREW.danger
+      : colored
+        ? roleBlockFill(phase.agent?.role ?? phase.role)
+        : CREW.surfaceRaised
+  const border: Color = selected ? "#ffffff" : colored ? "#ffffff2e" : CREW.border
+  const textColor: Color = colored ? "#ffffff" : CREW.queuedText
+  const subColor: Color = colored ? "#ffffff" : CREW.textMuted
+  const iconBg: Color = colored ? "#00000038" : "#242f40"
   const helpers = phase.helpers.length > 0 ? `+${phase.helpers.length} helper${phase.helpers.length === 1 ? "" : "s"}` : ""
+  const stateWord = phaseStateLabel(phase.state)
   const help = tooltipText(
-    agent ? `${phase.role}${agent.taskID ? ` · ${agent.taskID}` : ""}` : phase.role,
-    phase.doing,
-    helpers || undefined,
-    agent ? `${stateTitle(agent.state, agent.waitingOn)} · ${agentPercent(agent, snap)}%` : undefined,
-    agent?.worktree?.branch ? `branch ${agent.worktree.branch}` : undefined,
+    `${phase.role} · ${stateWord}${row.task.id ? ` · ${row.task.id}` : ""}`,
     agent?.name,
+    phase.doing && phase.state !== "done" ? phase.doing : undefined,
+    helpers || undefined,
+    agent?.worktree?.branch ? `branch ${agent.worktree.branch}` : undefined,
   )
+  const showSubline = (phase.state === "active" || phase.state === "failed") && Boolean(phase.doing)
   const card = ui.box(
     {
       key: `chrono-card-${row.task.id}-${phase.key}`,
       w: width,
       h: CHRONO_GEOMETRY.CARD_H,
-      px: 7,
-      py: 5,
-      radius: 8,
-      fill: selected ? "surface-selected" : phase.state === "active" ? "surface-1" : undefined,
-      border: selected
-        ? BOUGH.selectedHalo
-        : phase.state === "active"
-          ? BOUGH.steelLine
-          : phase.state === "failed"
-            ? BOUGH.failedStroke
-            : phase.state === "done"
-              ? BOUGH.sageStroke
-              : BOUGH.hairlineSoft,
-      borderWidth: 1,
+      px: 8,
+      py: 4,
+      radius: 10,
+      fill,
+      border,
+      borderWidth: selected ? 2 : 1,
       cursor: agent ? "pointer" : "default",
-      hover: agent ? "surface-hover" : undefined,
       focusable: Boolean(agent),
       role: agent ? "button" : "none",
-      label: agent ? `${phase.role} ${phase.doing}` : `${phase.role} ${phase.state}`,
+      label: agent ? `${phase.role}, ${stateWord}${phase.state === "active" && phase.doing ? `, ${phase.doing}` : ""}` : `${phase.role}, ${stateWord}`,
       help,
       onPress: agent ? view.Handler(() => p.onSelect(agent.sessionID)) : undefined,
     },
     [
-      ui.row({ key: "card-row", w: "full", h: "full", align: "center", gap: 6 }, [
+      ui.row({ key: "card-row", w: "full", h: "full", align: "center", gap: 7 }, [
         ui.box(
           {
-            key: "card-bead",
-            w: 22,
-            h: 22,
-            radius: 11,
-            fill: dim ? BOUGH.idleDisc : phase.state === "failed" ? BOUGH.failedDisc : BOUGH.nodeDisc,
-            border: dim ? BOUGH.idleStroke : phase.state === "active" ? BOUGH.steelLine : BOUGH.nodeStroke,
-            borderWidth: 1,
+            key: "card-icon",
+            w: 26,
+            h: 26,
+            radius: 8,
+            fill: iconBg,
             align: "center",
             justify: "center",
             shrink: false,
-            opacity: dim ? 0.55 : 1,
           },
-          [
-            ui.icon(phaseIcon(phase), {
-              key: "card-bead-icon",
-              size: 12,
-              color: dim ? BOUGH.idleIcon : color,
-            }),
-          ],
+          [ui.icon(phaseIcon(phase), { key: "card-icon-glyph", size: 14, color: colored ? "#ffffff" : CREW.queuedText })],
         ),
-        ui.col({ key: "card-text", grow: 1, minW: 0, gap: 1 }, [
-          ui.row({ key: "card-top", w: "full", align: "center", gap: 4 }, [
-            ui.text(phase.role, {
-              key: "card-role",
-              size: 10.5,
-              weight: "semibold",
-              color: dim ? "text-weaker" : color,
-              grow: 1,
-              truncate: true,
-              noWrap: true,
-            }),
-            ...(helpers
-              ? [
-                  ui.text(helpers, {
-                    key: "card-helpers",
-                    size: 8.5,
-                    color: "text-weaker",
-                    shrink: true,
-                    noWrap: true,
-                  }),
-                ]
-              : []),
-            renderPhaseGlyph(phase, p.reducedMotion),
-          ]),
-          ui.text(phase.doing, {
-            key: "card-doing",
-            size: 9.5,
-            color: dim ? "text-weaker" : "text-weak",
-            lineHeight: 12,
-            noWrap: true,
+        ui.col({ key: "card-text", grow: 1, minW: 0, gap: 0 }, [
+          ui.text(phase.role, {
+            key: "card-role",
+            size: 11.5,
+            weight: "semibold",
+            color: textColor,
             truncate: true,
-            w: "full",
+            noWrap: true,
           }),
+          ...(showSubline
+            ? [
+                ui.text(phase.doing, {
+                  key: "card-doing",
+                  size: 9.5,
+                  color: subColor,
+                  truncate: true,
+                  noWrap: true,
+                }),
+              ]
+            : []),
         ]),
+        renderPhaseStamp(phase, p.reducedMotion),
       ]),
     ],
   )
@@ -317,8 +282,11 @@ function renderRow(
   layout: ReturnType<typeof chronoLayout>,
 ): UiNode {
   const lr = layout.rows[index]
-  const paint = rowPaint(row.state)
+  const g = CHRONO_GEOMETRY
+  const visual = rowVisual(row.state)
   const done = row.state === "done"
+  const statusLabel = row.status
+  const title = taskDisplayTitle(row.task)
   const beadIcon: IconName =
     row.state === "failed"
       ? "circle-x"
@@ -329,60 +297,68 @@ function renderRow(
           : row.state === "stalled"
             ? "circle-exclamation"
             : "outline-worktree"
-  const gapAfterGutter = lr.contentX - CHRONO_GEOMETRY.GUTTER_W
+  const gapAfterGutter = lr.contentX - g.GUTTER_W
+  const fullHelp = tooltipText(
+    `${row.task.id} · ${row.task.title}`,
+    `${statusLabel} · ${row.percent}%`,
+    row.detail || undefined,
+    row.clock ? `started ${row.clock}` : undefined,
+    row.durationMs > 0 ? `took ${formatDuration(row.durationMs)}` : undefined,
+  )
 
   const gutter = ui.col(
     {
       key: `chrono-gutter-${row.task.id}`,
-      w: CHRONO_GEOMETRY.GUTTER_W,
-      h: CHRONO_GEOMETRY.ROW_H,
+      w: g.GUTTER_W,
+      h: lr.height,
       align: "center",
-      gap: 0,
-      pt: 2,
+      gap: 3,
+      pt: 4,
       shrink: false,
-      help: tooltipText(
-        `${row.task.id} · ${row.percent}% · ${row.status}`,
-        row.clock ? `started ${row.clock}` : undefined,
-        row.durationMs > 0 ? `took ${formatDuration(row.durationMs)}` : undefined,
-        row.detail || undefined,
-      ),
+      help: fullHelp,
     },
     [
       ui.box(
         {
           key: `chrono-bead-${row.task.id}`,
-          w: CHRONO_GEOMETRY.BEAD_SIZE,
-          h: CHRONO_GEOMETRY.BEAD_SIZE,
-          radius: CHRONO_GEOMETRY.BEAD_SIZE / 2,
-          fill: paint.disc,
-          border: paint.stroke,
-          borderWidth: 1.2,
+          w: g.BEAD_SIZE,
+          h: g.BEAD_SIZE,
+          radius: g.BEAD_SIZE / 2,
+          fill: visual.fill,
           align: "center",
           justify: "center",
           shrink: false,
         },
         [
           row.state === "active" && !p.reducedMotion
-            ? ui.loader({ key: "bead-loader", size: 12, label: `${row.task.id} active` })
-            : ui.icon(beadIcon, { key: "bead-icon", size: 13, color: paint.icon }),
+            ? ui.loader({ key: "bead-loader", size: 13, label: `${row.task.id} active` })
+            : ui.icon(beadIcon, { key: "bead-icon", size: 14, color: row.state === "queued" ? CREW.queuedText : "#ffffff" }),
         ],
       ),
-      ui.text(`${row.percent}%`, {
-        key: `chrono-pct-${row.task.id}`,
-        size: 9.5,
-        weight: "semibold",
-        color: paint.accent,
-        mono: true,
-        tabular: true,
-        mt: 2,
-      }),
-      ui.text(row.clock || "—", {
-        key: `chrono-clock-${row.task.id}`,
-        size: 8.5,
-        color: "text-weaker",
-        mono: true,
-        tabular: true,
-      }),
+      ...(row.percent < 100
+        ? [
+            ui.text(`${row.percent}%`, {
+              key: `chrono-pct-${row.task.id}`,
+              size: 9.5,
+              weight: "semibold",
+              color: visual.text,
+              mono: true,
+              tabular: true,
+              mt: 1,
+            }),
+          ]
+        : []),
+      ...(row.clock
+        ? [
+            ui.text(row.clock, {
+              key: `chrono-clock-${row.task.id}`,
+              size: 8.5,
+              color: CREW.textMuted,
+              mono: true,
+              tabular: true,
+            }),
+          ]
+        : []),
     ],
   )
 
@@ -390,48 +366,74 @@ function renderRow(
     {
       key: `chrono-head-${row.task.id}`,
       w: "full",
-      h: CHRONO_GEOMETRY.HEADER_H,
+      h: g.HEADER_H,
       align: "center",
-      gap: 6,
-      help: tooltipText(
-        `${row.task.id} · ${row.task.title}`,
-        `${row.status} · ${row.percent}%`,
-        row.detail || undefined,
-        row.clock ? `started ${row.clock}` : undefined,
-        row.durationMs > 0 ? `took ${formatDuration(row.durationMs)}` : undefined,
-      ),
+      gap: 8,
+      shrink: false,
+      help: fullHelp,
     },
     [
-      ui.text(row.task.id, {
-        key: "row-id",
-        size: 10.5,
-        weight: "semibold",
-        color: paint.accent,
-        mono: true,
-        shrink: true,
-      }),
-      ui.text(row.task.title, {
+      ui.box(
+        {
+          key: `row-id-chip-${row.task.id}`,
+          px: 6,
+          py: 2,
+          radius: 6,
+          fill: visual.tint,
+          border: visual.border,
+          borderWidth: 1,
+          shrink: true,
+        },
+        [
+          ui.text(row.task.id, {
+            key: "row-id",
+            size: 10,
+            weight: "semibold",
+            color: visual.text,
+            mono: true,
+          }),
+        ],
+      ),
+      ui.text(title, {
         key: "row-title",
-        size: 12.5,
+        size: 13,
         weight: "semibold",
-        color: paint.title,
+        color: CREW.text,
         grow: 1,
         truncate: true,
         noWrap: true,
       }),
-      ui.text(row.status, {
-        key: "row-status",
-        size: 10,
-        color: done ? BOUGH.sage : row.state === "failed" ? "status-danger" : row.state === "stalled" ? BOUGH.brass : row.state === "queued" ? "text-weaker" : BOUGH.steel,
-        shrink: true,
-        noWrap: true,
-      }),
+      ...(!done
+        ? [
+            ui.box(
+              {
+                key: `row-status-${row.task.id}`,
+                px: 7,
+                py: 2,
+                radius: 6,
+                fill: visual.fill,
+                shrink: true,
+              },
+              [
+                ui.text(statusLabel, {
+                  key: "row-status-text",
+                  size: 9.5,
+                  weight: "semibold",
+                  color: "#ffffff",
+                  noWrap: true,
+                  truncate: true,
+                }),
+              ],
+            ),
+          ]
+        : []),
       ...(row.durationMs > 0
         ? [
             ui.text(formatDuration(row.durationMs), {
-              key: "row-duration",
-              size: 9,
-              color: "text-weaker",
+              key: `row-duration-${row.task.id}`,
+              size: 9.5,
+              weight: "medium",
+              color: CREW.textMuted,
               mono: true,
               tabular: true,
               shrink: true,
@@ -443,7 +445,7 @@ function renderRow(
   )
 
   const cards = ui.row(
-    { key: `chrono-cards-${row.task.id}`, align: "start", gap: CHRONO_GEOMETRY.CARD_GAP, w: "full" },
+    { key: `chrono-cards-${row.task.id}`, align: "center", gap: g.CARD_GAP, w: "full", h: g.CARD_H, shrink: false },
     row.phases.map((phase) => renderPhaseCard(view, snap, phase, row, lr.cardW, p.selectedId, p)),
   )
 
@@ -455,25 +457,31 @@ function renderRow(
           {
             key: `chrono-beads-${row.task.id}`,
             w: "full",
-            gap: 2,
-            mt: 8,
+            gap: 4,
             px: 8,
-            pt: 8,
-            pb: 8,
+            pt: 7,
+            pb: 7,
             shrink: false,
-            fill: "surface-1",
-            border: BOUGH.hairlineSoft,
+            fill: CREW.surfaceInset,
+            border: CREW.border,
             borderWidth: 1,
             radius: 8,
           },
           [
             ui.row({ key: `chrono-beads-head-${row.task.id}`, w: "full", align: "center", gap: 6, shrink: false }, [
-              ui.text(`${roleDisplayName(selectedAgent.role)} · what it did`, {
+              ui.box({
+                key: `chrono-beads-accent-${row.task.id}`,
+                w: 3,
+                h: 10,
+                radius: 1.5,
+                fill: roleBlockFill(selectedAgent.role),
+                shrink: true,
+              }),
+              ui.text("What it did", {
                 key: "chrono-beads-label",
-                size: 9.5,
+                size: 10,
                 weight: "semibold",
-                color: roleColor(selectedAgent.role),
-                tracking: 0.4,
+                color: CREW.textSoft,
                 shrink: true,
               }),
               ui.spacer({ key: "chrono-beads-gap", grow: 1 }),
@@ -482,7 +490,7 @@ function renderRow(
                     ui.text(selectedTimeline.summary, {
                       key: "chrono-beads-summary",
                       size: 9,
-                      color: "text-weaker",
+                      color: CREW.textMuted,
                       mono: true,
                       tabular: true,
                       shrink: true,
@@ -500,16 +508,35 @@ function renderRow(
         )
       : null
 
+  const panelOutline = row.phases.some((ph) => ph.agent?.sessionID === p.selectedId)
+  const panel = ui.col(
+    {
+      key: `chrono-panel-${row.task.id}`,
+      w: "full",
+      h: lr.height,
+      shrink: false,
+      fill: CREW.surface,
+      border: row.state === "queued" ? CREW.borderSoft : visual.border,
+      borderWidth: 1,
+      ...(panelOutline ? { outline: CREW.selection, outlineWidth: 2 } : {}),
+      radius: 12,
+      px: g.PANEL_PAD_X,
+      pt: g.PANEL_PAD_Y,
+      pb: g.PANEL_PAD_Y,
+      gap: g.HEADER_GAP,
+    },
+    beadSummary ? [header, cards, beadSummary] : [header, cards],
+  )
+
   const content = ui.col(
     {
       key: `chrono-content-${row.task.id}`,
-      w: lr.contentW,
+      w: layout.width - g.GUTTER_W - g.CONTENT_RIGHT,
       h: lr.height,
-      gap: CHRONO_GEOMETRY.HEADER_GAP,
       shrink: false,
       pl: gapAfterGutter,
     },
-    beadSummary ? [header, cards, beadSummary] : [header, cards],
+    [panel],
   )
 
   return ui.row(
@@ -525,45 +552,108 @@ function renderRow(
   )
 }
 
+function renderProgressSegments(rows: ChronoRow[], percent: number): UiNode {
+  if (rows.length === 0) {
+    return ui.box({ key: "chrono-segments-empty", grow: 1, h: 8, radius: 4, fill: CREW.border })
+  }
+  return ui.row(
+    {
+      key: "chrono-segments",
+      grow: 1,
+      h: 8,
+      gap: 3,
+      align: "center",
+      role: "status",
+      label: `Timeline progress ${percent} percent`,
+    },
+    rows.map((row) => {
+      const v = rowVisual(row.state)
+      return ui.box({
+        key: `chrono-seg-${row.task.id}`,
+        grow: 1,
+        h: 8,
+        radius: 4,
+        fill: v.bar,
+        help: `${row.task.id} · ${row.status} · ${row.percent}%`,
+      })
+    }),
+  )
+}
+
 function renderHeader(view: View, snap: CrewSnapshot, rows: ChronoRow[], p: ChronologyProps): UiNode {
   const hub =
     snap.agents.find((a) => a.sessionID === snap.rootID) ?? snap.agents.find((a) => a.role === "coordinator")
   const summary = planSummary(snap)
   const span = timelineSpan(rows)
-  const heading = summary?.heading ?? snap.title ?? "Crew"
   const percent = summary?.percent ?? 0
+  const total = summary?.total ?? rows.length
+  const done = summary?.done ?? rows.filter((r) => r.state === "done").length
+  const allDone = total > 0 && done === total
+  const fullyQueued = total > 0 && (summary?.queued ?? 0) === total
+  const failedIdle = (summary?.failed ?? 0) > 0 && (summary?.active ?? 0) === 0 && !allDone
+  const progressFill: Color = allDone ? CREW.doneDeep : failedIdle ? CREW.danger : fullyQueued ? CREW.queued : CREW.active
   const live = summary?.headline ?? ""
+  const planHeading = summary?.heading
+  const heroTitle = planHeading || snap.title || live || "Crew"
+  const showLiveLine = Boolean(planHeading && live && live !== planHeading && !allDone)
   const liveTask = [...rows].reverse().find((r) => r.state !== "done" && r.state !== "queued")
-  const liveColor: Color =
+  const liveDotColor: Color =
     liveTask?.state === "failed"
-      ? "status-danger"
+      ? CREW.danger
       : liveTask?.state === "stalled"
-        ? BOUGH.brass
+        ? CREW.warn
         : liveTask
-          ? BOUGH.steel
-          : BOUGH.sage
+          ? CREW.activeBright
+          : allDone
+            ? CREW.doneBright
+            : CREW.queuedText
   const working =
     hub && (hub.state === "thinking" || hub.state === "tool" || hub.state === "waiting" || hub.state === "blocked")
+  const hubFill: Color = hub?.state === "blocked" ? CREW.warn : roleBlockFill("coordinator")
+  const hubState = hub ? stateTitle(hub.state, hub.waitingOn) : "idle"
+  const hubStateFill: Color =
+    hub?.state === "blocked"
+      ? CREW.warnTint
+      : hub?.state === "failed"
+        ? CREW.dangerTint
+        : working
+          ? CREW.activeTint
+          : CREW.surfaceRaised
+  const hubStateText: Color =
+    hub?.state === "blocked"
+      ? CREW.warnText
+      : hub?.state === "failed"
+        ? CREW.dangerText
+        : working
+          ? CREW.activeText
+          : CREW.textSoft
+  const hubStateBorder: Color =
+    hub?.state === "blocked"
+      ? CREW.warnBorder
+      : hub?.state === "failed"
+        ? CREW.dangerBorder
+        : working
+          ? CREW.activeBorder
+          : CREW.border
+
   const hubBead = ui.box(
     {
       key: "chrono-hub-bead",
-      w: 44,
-      h: 44,
-      radius: 22,
-      fill: BOUGH.hubDisc,
-      border: hub?.state === "blocked" ? BOUGH.brassStroke : BOUGH.hubStroke,
-      borderWidth: 1.25,
+      w: 42,
+      h: 42,
+      radius: 12,
+      fill: hubFill,
       align: "center",
       justify: "center",
       shrink: false,
       cursor: hub ? "pointer" : "default",
       focusable: Boolean(hub),
       role: hub ? "button" : "none",
-      label: hub ? `coordinator, ${stateTitle(hub.state, hub.waitingOn)}` : "coordinator",
+      label: hub ? `coordinator, ${hubState}` : "coordinator",
       help: hub
         ? tooltipText(
-            `coordinator · ${stateTitle(hub.state, hub.waitingOn)}`,
-            heading,
+            `coordinator · ${hubState}`,
+            heroTitle,
             hub ? agentDoing(hub, snap) : undefined,
             snap.planHeading ? undefined : "legacy session: no stored plan heading",
           )
@@ -574,154 +664,174 @@ function renderHeader(view: View, snap: CrewSnapshot, rows: ChronoRow[], p: Chro
       ...(working && !p.reducedMotion
         ? [
             ui.box(
-              { key: "chrono-hub-orbit", pin: { left: 0, top: 0 }, w: 44, h: 44, loop: "spin:4.2" },
+              { key: "chrono-hub-orbit", pin: { left: 0, top: 0 }, w: 42, h: 42, loop: "spin:4.2" },
               [
                 ui.box({
                   key: "chrono-hub-orbit-dot",
-                  pin: { left: 19.5, top: -4 },
+                  pin: { left: 18.5, top: -4 },
                   w: 5,
                   h: 5,
                   radius: 2.5,
-                  fill: BOUGH.steel,
+                  fill: "#ffffff",
                 }),
               ],
             ),
           ]
         : []),
-      ui.icon("outline-worktree", { key: "chrono-hub-icon", size: 22, color: BOUGH.hubIcon }),
+      ui.icon("outline-worktree", { key: "chrono-hub-icon", size: 21, color: "#ffffff" }),
     ],
   )
 
-  const clockMeta = span ? `start ${span.startClock} · ${span.duration} · last ${span.endClock}` : ""
-
-  return ui.col(
-    { key: "chrono-header", w: "full", shrink: false, gap: 0, fill: "bg-base" },
+  const progressBlock = ui.col(
+    {
+      key: "chrono-progress-block",
+      px: 10,
+      py: 5,
+      radius: 10,
+      fill: progressFill,
+      align: "center",
+      justify: "center",
+      shrink: true,
+      role: "status",
+      label: `${done} of ${total} tasks done, ${percent} percent`,
+    },
     [
-      ui.row(
-        { key: "chrono-header-row", w: "full", align: "center", gap: 11, pl: 20, pr: 20, pt: 16 },
+      ui.text(`${percent}%`, {
+        key: "chrono-progress-pct",
+        size: 14,
+        weight: "semibold",
+        color: "#ffffff",
+        mono: true,
+        tabular: true,
+      }),
+      ...(total > 0
+        ? [
+            ui.text(`${done}/${total}`, {
+              key: "chrono-progress-count",
+              size: 9,
+              weight: "medium",
+              color: "#ffffff",
+              mono: true,
+              tabular: true,
+            }),
+          ]
+        : []),
+    ],
+  )
+
+  const titleCol = ui.col({ key: "chrono-header-text", grow: 1, minW: 0, gap: 2 }, [
+    ui.row({ key: "chrono-header-role-row", align: "center", gap: 6, w: "full" }, [
+      ui.text("coordinator", {
+        key: "chrono-role",
+        size: 10.5,
+        weight: "semibold",
+        color: CREW.activeText,
+        shrink: true,
+      }),
+      ui.box(
+        {
+          key: "chrono-state-pill",
+          px: 6,
+          py: 1,
+          radius: 6,
+          fill: hubStateFill,
+          border: hubStateBorder,
+          borderWidth: 1,
+          shrink: true,
+        },
         [
-          hubBead,
-          ui.col({ key: "chrono-header-text", grow: 1, minW: 0, gap: 2 }, [
-            ui.row({ key: "chrono-header-role-row", align: "center", gap: 6, w: "full" }, [
-              ui.text("coordinator", {
-                key: "chrono-role",
-                size: 10.5,
-                weight: "semibold",
-                color: roleColor("coordinator"),
-                shrink: true,
-              }),
-              ui.text(hub ? stateTitle(hub.state, hub.waitingOn) : "idle", {
-                key: "chrono-state",
-                size: 9.5,
-                color: hub?.state === "blocked" ? BOUGH.brass : "text-weaker",
-                shrink: true,
-              }),
-              ui.spacer({ key: "chrono-role-gap", grow: 1 }),
-              ...(clockMeta
-                ? [
-                    ui.text(clockMeta, {
-                      key: "chrono-span",
-                      size: 9,
-                      color: "text-weaker",
-                      mono: true,
-                      tabular: true,
-                      truncate: true,
-                    }),
-                  ]
-                : []),
-            ]),
-            ui.text(heading, {
-              key: "chrono-heading",
-              size: 13.5,
-              weight: "semibold",
-              color: "text-strong",
+          ui.text(hubState, {
+            key: "chrono-state",
+            size: 9,
+            weight: "medium",
+            color: hubStateText,
+            noWrap: true,
+          }),
+        ],
+      ),
+    ]),
+    ui.text(heroTitle, {
+      key: "chrono-heading",
+      size: 15,
+      weight: "semibold",
+      color: CREW.text,
+      truncate: true,
+      noWrap: true,
+      help: planHeading ? planHeading : snap.title,
+    }),
+    ...(showLiveLine
+      ? [
+          ui.row({ key: "chrono-live-row", align: "center", gap: 6, w: "full" }, [
+            ui.box({
+              key: "chrono-live-dot",
+              w: 6,
+              h: 6,
+              radius: 3,
+              fill: liveDotColor,
+              shrink: true,
+              loop: liveTask && !p.reducedMotion ? "blink:1.8:0.25" : undefined,
+            }),
+            ui.text(live, {
+              key: "chrono-live",
+              size: 10.5,
+              weight: "medium",
+              color: CREW.textSoft,
+              grow: 1,
               truncate: true,
               noWrap: true,
-              help: heading,
             }),
-            ui.row({ key: "chrono-live-row", align: "center", gap: 6, w: "full" }, [
-              ...(live
-                ? [
-                    ui.box({
-                      key: "chrono-live-dot",
-                      w: 5,
-                      h: 5,
-                      radius: 2.5,
-                      fill: liveColor,
-                      shrink: true,
-                      loop: liveTask && !p.reducedMotion ? "blink:1.8:0.25" : undefined,
-                    }),
-                    ui.text(live, {
-                      key: "chrono-live",
-                      size: 10.5,
-                      weight: "medium",
-                      color: "text-base",
-                      grow: 1,
-                      truncate: true,
-                      noWrap: true,
-                    }),
-                  ]
-                : [
-                    ui.text(hub ? agentDoing(hub, snap) || "Idle" : "Idle", {
-                      key: "chrono-live",
-                      size: 10.5,
-                      color: "text-weak",
-                      grow: 1,
-                      truncate: true,
-                      noWrap: true,
-                    }),
-                  ]),
-              ...(summary
-                ? [
-                    ui.text(`${summary.done}/${summary.total} · ${percent}%`, {
-                      key: "chrono-total",
-                      size: 10.5,
-                      weight: "semibold",
-                      color: "text-base",
-                      mono: true,
-                      tabular: true,
-                      shrink: true,
-                      noWrap: true,
-                    }),
-                  ]
-                : []),
-            ]),
           ]),
-        ],
-      ),
-      ui.row(
-        { key: "chrono-header-bar-row", w: "full", align: "center", gap: 8, pl: 20, pr: 20, pt: 10, pb: 10 },
-        [
-          ui.text(span?.startClock || "start", {
-            key: "chrono-start-clock",
-            size: 8.5,
-            color: "text-weaker",
-            mono: true,
-            tabular: true,
-            shrink: true,
-          }),
-          ui.progressBar({
-            key: "chrono-overall-bar",
-            grow: 1,
-            value: percent,
-            max: 100,
-            tone: percent >= 100 ? "success" : "accent",
-            height: 5,
-            label: `Timeline progress ${percent} percent`,
-          }),
-          ui.text(span?.endClock || "now", {
-            key: "chrono-end-clock",
-            size: 8.5,
-            color: "text-weaker",
-            mono: true,
-            tabular: true,
-            shrink: true,
-          }),
-        ],
-      ),
-      ui.box({ key: "chrono-header-rule", w: "full", h: 1, fill: BOUGH.hairline, shrink: false }),
-    ],
-  )
+        ]
+      : []),
+  ])
+
+  return ui.col({ key: "chrono-header", w: "full", shrink: false, gap: 0, fill: CREW.bg }, [
+    ui.col({ key: "chrono-header-inner", w: "full", gap: 9, pl: 20, pr: 20, pt: 13, pb: 11, shrink: false }, [
+      ui.row({ key: "chrono-header-row", w: "full", align: "center", gap: 10, shrink: false }, [
+        hubBead,
+        titleCol,
+        progressBlock,
+      ]),
+      ui.row({ key: "chrono-time-row", w: "full", align: "center", gap: 8, shrink: false }, [
+        ui.text(span?.startClock || "—", {
+          key: "chrono-start-clock",
+          size: 9,
+          color: CREW.textMuted,
+          mono: true,
+          tabular: true,
+          shrink: true,
+        }),
+        renderProgressSegments(rows, percent),
+        ui.text(span?.endClock || "now", {
+          key: "chrono-end-clock",
+          size: 9,
+          color: CREW.textMuted,
+          mono: true,
+          tabular: true,
+          shrink: true,
+        }),
+        ...(span?.duration
+          ? [
+              ui.box(
+                { key: "chrono-duration-pill", px: 7, py: 2, radius: 6, fill: CREW.surfaceRaised, shrink: true },
+                [
+                  ui.text(span.duration, {
+                    key: "chrono-duration",
+                    size: 9,
+                    weight: "medium",
+                    color: CREW.textSoft,
+                    mono: true,
+                    tabular: true,
+                    noWrap: true,
+                  }),
+                ],
+              ),
+            ]
+          : []),
+      ]),
+    ]),
+    ui.box({ key: "chrono-header-rule", w: "full", h: 1, fill: CREW.border, shrink: false }),
+  ])
 }
 
 export function renderChronology(view: View, p: ChronologyProps): UiNode {
@@ -737,31 +847,32 @@ export function renderChronology(view: View, p: ChronologyProps): UiNode {
   const g = CHRONO_GEOMETRY
   const summary = planSummary(p.snap)
   const percent = summary?.percent ?? 0
+  const doneCount = summary?.done ?? rows.filter((r) => r.state === "done").length
+  const allDone = rows.length > 0 && doneCount === rows.length
 
   const shapes: CanvasOp[] = []
   if (rows.length > 0) {
     const firstY = layout.rows[0].spineY
     const lastY = layout.rows[layout.rows.length - 1].spineY
-    // Base spine + overall progress fill + playhead knob.
-    shapes.push({ kind: "line", from: [g.SPINE_X, firstY], to: [g.SPINE_X, lastY], color: BOUGH.spine, width: 1.6 })
+    shapes.push({ kind: "line", from: [g.SPINE_X, firstY], to: [g.SPINE_X, lastY], color: CREW.border, width: 2 })
     if (rows.length > 1) {
-      const fillY = firstY + (lastY - firstY) * Math.max(0, Math.min(100, percent)) / 100
+      const fillY = firstY + ((lastY - firstY) * Math.max(0, Math.min(100, percent))) / 100
       if (fillY > firstY) {
         shapes.push({
           kind: "line",
           from: [g.SPINE_X, firstY],
           to: [g.SPINE_X, fillY],
-          color: percent >= 100 ? BOUGH.sageTick : BOUGH.steel,
-          width: 2.2,
+          color: allDone ? CREW.doneBright : CREW.activeBright,
+          width: 3,
         })
       }
       shapes.push({
         kind: "circle",
         center: [g.SPINE_X, fillY],
-        radius: 3.5,
-        fill: percent >= 100 ? BOUGH.sage : BOUGH.steel,
-        stroke: "bg-base",
-        strokeWidth: 1.5,
+        radius: 4,
+        fill: allDone ? CREW.doneBright : CREW.activeBright,
+        stroke: CREW.bg,
+        strokeWidth: 2,
       })
     }
   }
@@ -769,13 +880,13 @@ export function renderChronology(view: View, p: ChronologyProps): UiNode {
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]
     const lr = layout.rows[i]
-    const paint = rowPaint(row.state)
+    const visual = rowVisual(row.state)
     shapes.push({
       kind: "line",
-      from: [g.SPINE_X + 14, lr.spineY],
-      to: [lr.contentX - 2, lr.spineY],
-      color: row.state === "queued" ? BOUGH.spine : paint.stroke,
-      width: 1.2,
+      from: [g.SPINE_X + 15, lr.spineY],
+      to: [lr.contentX - 1, lr.spineY],
+      color: row.state === "queued" ? CREW.border : visual.bar,
+      width: 1.4,
       ...(row.state === "queued" ? { dash: [2, 3] } : {}),
     })
     for (let j = 0; j < 2; j++) {
@@ -787,26 +898,23 @@ export function renderChronology(view: View, p: ChronologyProps): UiNode {
         kind: "line",
         from: [fromX, lr.cardY],
         to: [toX, lr.cardY],
-        color: phase.state === "done" ? BOUGH.sageTick : phase.state === "active" ? BOUGH.steel : BOUGH.spine,
-        width: 1.4,
+        color: phase.state === "done" ? CREW.doneBright : phase.state === "active" ? CREW.activeBright : phase.state === "failed" ? CREW.danger : CREW.border,
+        width: 2,
         ...(phase.state === "queued" ? { dash: [2, 2] } : {}),
       })
     }
   }
 
-  const chart = ui.col(
-    { key: "chrono-chart", w: layout.width, h: layout.height, shrink: false, gap: 0 },
-    [
-      ui.canvas({
-        key: "chrono-canvas",
-        w: layout.width,
-        h: layout.height,
-        viewBox: [0, 0, layout.width, layout.height],
-        shapes,
-      }),
-      ...rows.map((row, i) => renderRow(view, p.snap, row, i, p, layout)),
-    ],
-  )
+  const chart = ui.col({ key: "chrono-chart", w: layout.width, h: layout.height, shrink: false, gap: 0 }, [
+    ui.canvas({
+      key: "chrono-canvas",
+      w: layout.width,
+      h: layout.height,
+      viewBox: [0, 0, layout.width, layout.height],
+      shapes,
+    }),
+    ...rows.map((row, i) => renderRow(view, p.snap, row, i, p, layout)),
+  ])
 
   const filtering = p.filter !== "all" || p.query.trim() !== ""
   const empty =
@@ -816,7 +924,7 @@ export function renderChronology(view: View, p: ChronologyProps): UiNode {
             key: "chrono-empty-title",
             size: 12,
             weight: "semibold",
-            color: "text-weak",
+            color: CREW.textSoft,
             textAlign: "center",
           }),
           ui.text(
@@ -826,7 +934,7 @@ export function renderChronology(view: View, p: ChronologyProps): UiNode {
             {
               key: "chrono-empty-body",
               size: 11,
-              color: "text-weaker",
+              color: CREW.textMuted,
               textAlign: "center",
               wrap: true,
               maxLines: 3,
@@ -836,7 +944,7 @@ export function renderChronology(view: View, p: ChronologyProps): UiNode {
       : null
 
   return ui.col(
-    { key: "chrono-root", w: "full", h: "full", grow: 1, minH: 0, gap: 0, fill: "bg-base" },
+    { key: "chrono-root", w: "full", h: "full", grow: 1, minH: 0, gap: 0, fill: CREW.bg },
     [
       renderHeader(view, p.snap, allRows, p),
       ui.col(
@@ -846,7 +954,7 @@ export function renderChronology(view: View, p: ChronologyProps): UiNode {
           grow: 1,
           minH: 0,
           scrollY: true,
-          fill: "bg-base",
+          fill: CREW.bg,
         },
         [chart, ...(empty ? [empty] : [])],
       ),

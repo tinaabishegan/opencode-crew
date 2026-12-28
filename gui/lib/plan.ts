@@ -112,6 +112,20 @@ export function taskPercent(task: CrewTask): number {
   }
 }
 
+/**
+ * Readable task title without the plan's repetitive "Stage 0 Task 2:" prefix.
+ * The chapter already carries T-2 and the stage stays in the tooltip.
+ */
+export function taskDisplayTitle(task: CrewTask): string {
+  const raw = task.title.replace(/\s+/g, " ").trim()
+  if (!raw) return raw
+  const stripped = raw
+    .replace(/^Stage\s+\d+\s+Task\s+\d+\s*(?:[:\-\u2013\u2014]\s*)?/i, "")
+    .trim()
+  const out = stripped.length > 0 ? stripped : raw
+  return out.charAt(0).toUpperCase() + out.slice(1)
+}
+
 /** One-line status for a task row: "queued", "building", "review running (round 1)", "done + QA passed". */
 export function taskStatusText(task: CrewTask): string {
   if (task.health === "stalled" && task.stage !== "done" && task.stage !== "failed" && task.stage !== "abandoned" && task.stage !== "queued") {

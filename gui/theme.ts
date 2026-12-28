@@ -2,6 +2,12 @@ import type { AgentState, ModelRef, Role as CrewRole, WaitingOn } from "./lib/ty
 import type { FeedToast } from "./lib/feed.ts"
 import { ROLE_COLORS, ROLE_ICONS, ROLE_LABELS } from "./lib/roles.ts"
 import { stateLabel } from "./lib/selectors.ts"
+import {
+  CREW as CREW_PALETTE,
+  roleAccent as roleAccentHex,
+  roleBlockFill as roleBlockFillHex,
+  stateAccent as stateAccentHex,
+} from "./lib/palette.ts"
 
 /**
  * Colour and glyph vocabulary for the Crew panel. Everything resolves through
@@ -123,6 +129,28 @@ export const BOUGH = {
   failedDisc: "#1f1a1b",
   failedStroke: "#6a3a3a",
 } as const
+
+/**
+ * Bold board palette for the chronological Overview: saturated role blocks for
+ * phase cards, clear state colors for progress, quiet ink surfaces. The pure
+ * values live in `lib/palette.ts` so Node tests can assert the vocabulary.
+ */
+export const CREW = CREW_PALETTE
+
+/** Solid full-color block for each Crew role on the board. */
+export function roleBlockFill(role: string | undefined): Color {
+  return roleBlockFillHex(role)
+}
+
+/** Bright role tone for small marks, bead strokes and role text on dark board surfaces. */
+export function roleAccent(role: string | undefined): Color {
+  return roleAccentHex(role)
+}
+
+/** High-contrast state ink for dark board surfaces (text, glyphs and small marks). */
+export function stateAccent(state: AgentState, waitingOn?: WaitingOn): Color {
+  return stateAccentHex(state, waitingOn)
+}
 
 /** Role icon shown in a Bough bead: roles are read as glyphs, never text tags. */
 export function roleIcon(role: CrewRole): IconName {

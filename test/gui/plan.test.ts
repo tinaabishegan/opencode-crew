@@ -12,6 +12,7 @@ import {
   planSummary,
   roleDisplayName,
   taskDetailText,
+  taskDisplayTitle,
   taskForAgent,
   taskPercent,
   taskStatusText,
@@ -309,6 +310,19 @@ test("agentGoal, agentDoing, agentPercent and taskForAgent narrate goal, now and
     time: { startedAt: 1, updatedAt: 30, endedAt: 30 },
   })
   assert.equal(agentDoing(quiet, snap({ tasks: [doneTask], agents: [quiet] })), "done + QA passed")
+})
+
+test("taskDisplayTitle drops the plan's repetitive stage and task prefix", () => {
+  assert.equal(
+    taskDisplayTitle(task({ id: "T-1", title: "Stage 0 Task 1: scaffold app, env, tests, compose" })),
+    "Scaffold app, env, tests, compose",
+  )
+  assert.equal(
+    taskDisplayTitle(task({ id: "T-2", title: "Stage 0 Task 2 \u2014 tenants, roles, sessions" })),
+    "Tenants, roles, sessions",
+  )
+  assert.equal(taskDisplayTitle(task({ id: "T-3", title: "Add API tests" })), "Add API tests")
+  assert.equal(taskDisplayTitle(task({ id: "T-4", title: "Stage 0 Task 4" })), "Stage 0 Task 4")
 })
 
 test("feed and need labels use role names for worker sessions", () => {

@@ -1081,3 +1081,38 @@ overflow placeholder, timeline math with `moments`, chapter layout reserve,
 and `roots.steps` on narrative messages. Live verification calls the new
 `crew.steps` RPC on the T-2 developer, reviewer and QA of the legacy session
 to confirm reasoning commentary is returned by the running host.
+
+### 2026-12-28: Release 1.7.0 - bold full-color Overview board and text audit
+
+Crew is packaged as `opencode-crew@1.7.0`.
+
+**Problem.** A text audit of the Overview board found repeated wording and
+thin grey outlined cards everywhere: the task rail repeated the chapter title,
+T-id, status, percent and merge hash; done rows stamped `done + QA passed`,
+`merged <hash>` and `work complete / review passed / QA passed` over and
+over; the seed header repeated `All 12 tasks done.` beside a `100% 12/12`
+block; the panel bar repeated the session title; and every surface used the
+same graphite outline.
+
+**Redesign.** `gui/lib/palette.ts` now carries a saturated board palette and
+pure helpers (`roleBlockFill`, `roleAccent`, `stateAccent`) exposed through
+`gui/theme.ts`. Each chapter draws worker, reviewer and QA as solid role-color
+cards with white icons, check stamps and connectors; active and failed cards
+show the live line, done cards keep only their role, icon and check. The
+chapter header keeps the id, title, duration and a colored status pill only
+while a task is not done; gutter beads carry the state color, start clock and
+percent only below 100. The header progress block is a solid state block, the
+overall timeline is a segmented state bar, the duplicate `All N tasks done.`
+line is dropped once the plan is complete, and the panel bar is a compact Crew
+brand with the title living in the board hero. Task rail cards use tinted solid
+surfaces and badges by state, display titles stripped of the plan's
+`Stage 0 Task N:` prefix, and show QA and merge only as glyphs plus the short
+hash on hover. Inspector, expanded bead strand, Details drawer and Models card
+all share the same board palette, bright role accents and normal-case section
+labels; the warm `Needs you` decision card stays gold.
+
+**Verification.** `npm test` passes (327 tests, 0 failures) and `npm run
+typecheck` is clean. New tests cover display titles without plan prefixes,
+distinct full-color role blocks and bright accents, and high-contrast state
+inks. Live verification restarts the host service and Desktop plugin cache,
+then calls the RPC and opens the Overview board.

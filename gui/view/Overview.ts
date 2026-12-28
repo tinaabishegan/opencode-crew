@@ -24,7 +24,7 @@ import { renderInspector, renderTaskRail } from "./Rail.ts"
 import { renderDetailDrawer, type ConfirmOptions } from "./DetailDrawer.ts"
 import { renderTimeline, type TimelineHover } from "./Timeline.ts"
 import { renderFeed } from "./Feed.ts"
-import { BOUGH } from "../theme.ts"
+import { CREW, roleBlockFill, roleAccent } from "../theme.ts"
 
 /**
  * Crew Mission Control panel root — the Bough board: a 58 pt header with the
@@ -260,6 +260,7 @@ function renderTab(
       focusable: true,
       role: "tab",
       label: active ? `${label}, selected` : label,
+      selected: active,
       onPress: view.Handler(onPress),
     },
     [
@@ -270,7 +271,7 @@ function renderTab(
             key: `bough-tab-${id}-text`,
             size: 11.5,
             weight: active ? "semibold" : "medium",
-            color: active ? "text-strong" : "text-weak",
+            color: active ? CREW.text : CREW.textMuted,
           }),
         ],
       ),
@@ -279,7 +280,7 @@ function renderTab(
         w: tabW,
         h: 2,
         radius: 1,
-        fill: active ? BOUGH.tabUnderline : "bg-base",
+        fill: active ? CREW.activeBright : CREW.rail,
       }),
     ],
   )
@@ -332,27 +333,38 @@ function renderHeader(view: View, p: OverviewProps, searchShown: boolean): UiNod
         }),
       )
     }
-    return ui.col({ key: "bough-header", w: "full", shrink: false, gap: 0, fill: "bg-base" }, [
+    return ui.col({ key: "bough-header", w: "full", shrink: false, gap: 0, fill: CREW.rail }, [
       ui.row(
-        { key: "bough-head-row", w: "full", h: HEADER_INNER_H, align: "center", gap: 9, pl: 28, pr: 20, shrink: false },
+        { key: "bough-head-row", w: "full", h: HEADER_INNER_H, align: "center", gap: 9, pl: 20, pr: 14, shrink: false },
         [
-          ui.icon("outline-worktree", { key: "bough-mark", size: 16, color: "text-weak", help: "Crew" }),
-          ui.text(title, {
+          ui.box(
+            {
+              key: "bough-mark-box",
+              w: 26,
+              h: 26,
+              radius: 8,
+              fill: roleBlockFill("coordinator"),
+              align: "center",
+              justify: "center",
+              shrink: false,
+              help: snap?.directory ? `${title}\n${snap.directory}` : title,
+            },
+            [ui.icon("outline-worktree", { key: "bough-mark", size: 15, color: "#ffffff" })],
+          ),
+          ui.text("Crew", {
             key: "bough-title",
             size: 13.5,
             weight: "semibold",
-            color: "text-strong",
-            truncate: true,
+            color: CREW.text,
             shrink: true,
-            maxW: Math.max(120, Math.round(panelW * 0.32)),
-            help: snap?.directory ?? title,
+            help: title,
           }),
           ui.box({
             key: "bough-live",
             w: 6,
             h: 6,
             radius: 3,
-            fill: snap ? BOUGH.sage : "text-weaker",
+            fill: snap ? CREW.doneBright : CREW.textMuted,
             shrink: true,
             role: "status",
             label: snap ? "Live" : "Connecting",
@@ -360,7 +372,7 @@ function renderHeader(view: View, p: OverviewProps, searchShown: boolean): UiNod
           }),
           ui.spacer({ key: "bough-head-gap", grow: 1 }),
           ui.row(
-            { key: "bough-tabs", align: "center", gap: 20, h: HEADER_INNER_H, shrink: false },
+            { key: "bough-tabs", align: "center", gap: 18, h: HEADER_INNER_H, shrink: false },
             TABS.map((t) =>
               renderTab(view, t.id, t.label, p.ui.tab === t.id, () => p.onAction({ type: "tab", tab: t.id })),
             ),
@@ -370,7 +382,7 @@ function renderHeader(view: View, p: OverviewProps, searchShown: boolean): UiNod
             : []),
         ],
       ),
-      ui.box({ key: "bough-header-rule", w: "full", h: 1, fill: BOUGH.hairline, shrink: false }),
+      ui.box({ key: "bough-header-rule", w: "full", h: 1, fill: CREW.border, shrink: false }),
     ])
   })
 }
@@ -382,13 +394,13 @@ function renderSearchStrip(view: View, p: OverviewProps): UiNode {
       {
         key: `bough-filter-${f.id}`,
         pad: 3,
-        px: 8,
+        px: 9,
         radius: 8,
-        fill: active ? "surface-selected" : undefined,
-        border: active ? BOUGH.selectedHalo : "border-weak",
+        fill: active ? CREW.active : CREW.surface,
+        border: active ? CREW.activeBright : CREW.border,
         borderWidth: 1,
         cursor: "pointer",
-        hover: "surface-hover",
+        hover: active ? CREW.active : CREW.surfaceRaised,
         focusable: true,
         role: "button",
         label: `${f.label} agents`,
@@ -398,13 +410,13 @@ function renderSearchStrip(view: View, p: OverviewProps): UiNode {
       [
         ui.text(f.label, {
           size: 11,
-          weight: active ? "semibold" : "regular",
-          color: active ? "text-strong" : "text-weak",
+          weight: active ? "semibold" : "medium",
+          color: active ? "#ffffff" : CREW.textSoft,
         }),
       ],
     )
   })
-  return ui.col({ key: "bough-search-wrap", w: "full", shrink: false, gap: 0, fill: "bg-base" }, [
+  return ui.col({ key: "bough-search-wrap", w: "full", shrink: false, gap: 0, fill: CREW.rail }, [
     ui.row({ key: "bough-search-strip", w: "full", align: "center", gap: 8, px: 20, py: 8 }, [
       ui.row({ key: "bough-filters", align: "center", gap: 4, shrink: true }, chips),
       ui.field({
@@ -432,7 +444,7 @@ function renderSearchStrip(view: View, p: OverviewProps): UiNode {
         onPress: view.Handler(() => clearSearch(p)),
       }),
     ]),
-    ui.box({ key: "bough-search-rule", w: "full", h: 1, fill: BOUGH.hairline, shrink: false }),
+    ui.box({ key: "bough-search-rule", w: "full", h: 1, fill: CREW.border, shrink: false }),
   ])
 }
 
@@ -445,10 +457,11 @@ function renderModels(view: View, p: OverviewProps, snap: CrewSnapshot): UiNode 
     const m = snap.models?.[role] ?? { model: null, source: "coordinator" as const }
     return ui.col({ key: `model-row-${role}`, gap: 3 }, [
       ui.row({ key: `model-row-${role}-head`, align: "center", gap: 6 }, [
-        ui.text(role, { size: 11, weight: "semibold", color: "text-strong" }),
+        ui.box({ key: `model-dot-${role}`, w: 7, h: 7, radius: 3.5, fill: roleBlockFill(role), shrink: true }),
+        ui.text(role, { size: 11, weight: "semibold", color: roleAccent(role) }),
         ui.text(modelLabel(m), {
           size: 11,
-          color: "text-base",
+          color: CREW.textSoft,
           grow: 1,
           truncate: true,
           mono: true,
@@ -456,7 +469,7 @@ function renderModels(view: View, p: OverviewProps, snap: CrewSnapshot): UiNode 
         }),
         ui.text(modelSourceLabel(m.source), {
           size: 10,
-          color: m.source === "session" ? "text-base" : "text-weaker",
+          color: m.source === "session" ? CREW.activeText : CREW.textMuted,
         }),
       ]),
       ui.select({
@@ -477,16 +490,17 @@ function renderModels(view: View, p: OverviewProps, snap: CrewSnapshot): UiNode 
     {
       key: "crew-models-card",
       w: "full",
-      pad: 10,
+      pad: 11,
       gap: 8,
-      fill: "surface-1",
-      border: "border-weak",
+      fill: CREW.surface,
+      border: CREW.border,
       borderWidth: 1,
-      radius: 10,
+      radius: 12,
     },
     [
       ui.row({ key: "crew-models-head", w: "full", align: "center", gap: 6 }, [
-        ui.text("Models", { key: "crew-models-label", size: 10.5, weight: "semibold", color: "text-weak", tracking: 0.45 }),
+        ui.box({ key: "crew-models-accent", w: 3, h: 12, radius: 1.5, fill: CREW.activeBright, shrink: true }),
+        ui.text("Models", { key: "crew-models-label", size: 12, weight: "semibold", color: CREW.text }),
         ui.spacer({ key: "crew-models-gap", grow: 1 }),
         ui.iconButton({
           key: "crew-models-close",
@@ -498,7 +512,7 @@ function renderModels(view: View, p: OverviewProps, snap: CrewSnapshot): UiNode 
           onPress: view.Handler(() => p.onAction({ type: "modelsOpen", open: false })),
         }),
       ]),
-      ui.text("Applies to the next dispatch", { key: "crew-models-hint", size: 10, color: "text-weaker" }),
+      ui.text("Applies to the next dispatch", { key: "crew-models-hint", size: 10, color: CREW.textMuted }),
       ...rows,
     ],
   )
@@ -511,10 +525,10 @@ function renderModels(view: View, p: OverviewProps, snap: CrewSnapshot): UiNode 
 function renderPlaceholder(view: View, p: OverviewProps): UiNode {
   if (p.error) {
     return ui.col(
-      { key: "crew-error", pad: 12, gap: 8, radius: 10, fill: "status-danger-bg", border: "status-danger", borderWidth: 1 },
+      { key: "crew-error", pad: 12, gap: 8, radius: 12, fill: CREW.dangerTint, border: CREW.dangerBorder, borderWidth: 1 },
       [
-        ui.text("Crew could not load this session", { size: 12, weight: "semibold", color: "status-danger" }),
-        ui.text(p.error, { size: 11, color: "text-weak", mono: true, wrap: true }),
+        ui.text("Crew could not load this session", { size: 12, weight: "semibold", color: CREW.dangerText }),
+        ui.text(p.error, { size: 11, color: CREW.textSoft, mono: true, wrap: true }),
         ...(p.onRetry
           ? [
               ui.row({ gap: 6 }, [
@@ -533,9 +547,9 @@ function renderPlaceholder(view: View, p: OverviewProps): UiNode {
   }
   return ui.col({ key: "crew-loading", pad: 12, gap: 4 }, [
     p.reducedMotion
-      ? ui.text("Loading crew…", { size: 12, weight: "medium", color: "text-weak" })
+      ? ui.text("Loading crew…", { size: 12, weight: "medium", color: CREW.textMuted })
       : ui.shimmer("Loading crew…", { size: 12 }),
-    ui.text("Reading the agent tree for this session.", { size: 11, color: "text-weaker" }),
+    ui.text("Reading the agent tree for this session.", { size: 11, color: CREW.textMuted }),
   ])
 }
 
@@ -633,7 +647,7 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
     h: "full",
     grow: 1,
     direction: "col",
-    fill: "bg-base",
+    fill: CREW.bg,
     focusable: true,
     label: "Crew panel",
     keys,
@@ -699,19 +713,19 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
     if (p.error) {
       railItems.push(
         ui.box(
-          { key: "crew-error-banner", pad: 6, px: 8, radius: 6, fill: "status-danger-bg", border: "status-danger", borderWidth: 1 },
-          [ui.text(p.error, { size: 11, color: "status-danger", wrap: true })],
+          { key: "crew-error-banner", pad: 7, px: 9, radius: 8, fill: CREW.dangerTint, border: CREW.dangerBorder, borderWidth: 1 },
+          [ui.text(p.error, { size: 11, color: CREW.dangerText, wrap: true })],
         ),
       )
     }
     if (snap.persistError) {
       railItems.push(
         ui.box(
-          { key: "crew-persist-banner", pad: 6, px: 8, radius: 6, fill: "status-warning-bg", border: "status-warning", borderWidth: 1 },
+          { key: "crew-persist-banner", pad: 7, px: 9, radius: 8, fill: CREW.warnTint, border: CREW.warnBorder, borderWidth: 1 },
           [
             ui.text(`State not saved: ${snap.persistError}`, {
               size: 11,
-              color: "status-warning",
+              color: CREW.warnText,
               wrap: true,
               help: "Crew keeps the in-memory state and saves it on the next successful write.",
             }),
@@ -753,11 +767,11 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
           grow: 1,
           minH: 0,
           scrollY: true,
-          pt: 22,
-          pl: 28,
-          pr: 24,
-          pb: 16,
-          gap: 20,
+          pt: 16,
+          pl: 20,
+          pr: 16,
+          pb: 14,
+          gap: 16,
         },
         railItems,
       ),
@@ -788,12 +802,12 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
           w: railW,
           h: "full",
           shrink: false,
-          fill: "bg-base",
+          fill: CREW.bg,
           gap: 0,
         },
         railChildren,
       ),
-      ui.box({ key: "bough-rail-rule", w: 1, h: "full", fill: BOUGH.hairline, shrink: true }),
+      ui.box({ key: "bough-rail-rule", w: 1, h: "full", fill: CREW.border, shrink: true }),
     ]
 
     let treePane: UiNode
@@ -823,7 +837,7 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
           h: "full",
           minH: 0,
           pad: 12,
-          fill: "bg-base",
+          fill: CREW.bg,
         },
         drawerNode ? [drawerNode] : [],
       )
@@ -847,7 +861,7 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
           minW: 0,
           h: "full",
           minH: 0,
-          fill: "bg-base",
+          fill: CREW.bg,
         },
         boughNode ? [boughNode] : [],
       )
@@ -861,7 +875,7 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
         minH: 0,
         gap: 0,
         align: "stretch",
-        fill: "bg-base",
+        fill: CREW.bg,
       },
       [...rails, treePane],
     )

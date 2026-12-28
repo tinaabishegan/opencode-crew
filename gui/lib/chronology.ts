@@ -272,18 +272,20 @@ export function timelineSpan(rows: ChronoRow[], now?: number): TimelineSpan | nu
 export const CHRONO_GEOMETRY = {
   TOP: 14,
   BOTTOM: 22,
-  ROW_H: 68,
-  ROW_GAP: 20,
-  ROW_PITCH: 88,
+  ROW_H: 85,
+  ROW_GAP: 12,
+  ROW_PITCH: 97,
   GUTTER_W: 58,
   CONTENT_X: 70,
   CONTENT_RIGHT: 18,
+  PANEL_PAD_X: 10,
+  PANEL_PAD_Y: 9,
   HEADER_H: 18,
-  HEADER_GAP: 6,
-  CARD_H: 44,
+  HEADER_GAP: 7,
+  CARD_H: 42,
   CARD_GAP: 8,
   SPINE_X: 29,
-  BEAD_SIZE: 26,
+  BEAD_SIZE: 28,
 } as const
 
 export interface ChronoRowLayout {
@@ -312,19 +314,24 @@ export function chronoLayout(width: number, rowCount: number, extras?: number[])
   const g = CHRONO_GEOMETRY
   const contentX = g.CONTENT_X
   const contentW = Math.max(180, w - contentX - g.CONTENT_RIGHT)
-  const cardW = Math.max(56, Math.floor((contentW - g.CARD_GAP * 2) / 3))
+  const cardW = Math.max(56, Math.floor((contentW - g.PANEL_PAD_X * 2 - g.CARD_GAP * 2) / 3))
+  const cardStartX = contentX + g.PANEL_PAD_X
   const rows: ChronoRowLayout[] = []
   let top = g.TOP
   for (let i = 0; i < rowCount; i++) {
     const extra = Math.max(0, Number.isFinite(extras?.[i]) ? extras![i] : 0)
     const height = g.ROW_H + extra
-    const [c0, c1, c2] = [contentX, contentX + cardW + g.CARD_GAP, contentX + 2 * (cardW + g.CARD_GAP)]
+    const [c0, c1, c2] = [
+      cardStartX,
+      cardStartX + cardW + g.CARD_GAP,
+      cardStartX + 2 * (cardW + g.CARD_GAP),
+    ]
     rows.push({
       index: i,
       top,
       height,
-      spineY: top + 15,
-      cardY: top + g.HEADER_H + g.HEADER_GAP + g.CARD_H / 2,
+      spineY: top + g.PANEL_PAD_Y + 9,
+      cardY: top + g.PANEL_PAD_Y + g.HEADER_H + g.HEADER_GAP + g.CARD_H / 2,
       contentX,
       contentW,
       cardW,

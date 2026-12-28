@@ -1,6 +1,6 @@
 import ui from "@opencode/ui"
 import type { Bead, BeadTimeline } from "../lib/beads.ts"
-import { BOUGH, roleColor } from "../theme.ts"
+import { CREW, roleAccent } from "../theme.ts"
 import type { Role } from "../lib/types.ts"
 
 /**
@@ -17,30 +17,28 @@ const LOADING_H = 16
 const EMPTY_H = 18
 
 export function beadTone(bead: Bead, role?: Role): Color {
-  if (bead.error) return "status-danger"
+  if (bead.error) return CREW.dangerText
   switch (bead.kind) {
     case "start":
-      return role ? roleColor(role) : BOUGH.steel
+      return role ? roleAccent(role) : CREW.activeBright
     case "end":
-      return BOUGH.sage
+    case "report":
+      return CREW.doneBright
     case "edit":
-      return roleColor("developer")
+      return role ? roleAccent(role) : roleAccent("developer")
     case "read":
     case "search":
-      return BOUGH.steel
+    case "thought":
+      return CREW.activeBright
     case "shell":
-      return BOUGH.brass
+      return CREW.warnText
     case "web":
     case "agent":
     case "note":
-      return BOUGH.steelTick
-    case "report":
-      return BOUGH.sage
-    case "thought":
-      return BOUGH.steel
+      return "#c084fc"
     case "other":
     default:
-      return BOUGH.idleIcon
+      return CREW.textMuted
   }
 }
 
@@ -61,13 +59,13 @@ function verticalBeadCanvas(bead: Bead, first: boolean, last: boolean, role?: Ro
   const tone = beadTone(bead, role)
   const r = beadRadius(bead)
   const shapes: CanvasOp[] = [
-    ...(first ? [] : [{ kind: "line" as const, from: [VERTICAL_CORD_X, 0], to: [VERTICAL_CORD_X, VERTICAL_BEAD_Y - r], color: BOUGH.spine, width: 1.6 }]),
-    ...(last ? [] : [{ kind: "line" as const, from: [VERTICAL_CORD_X, VERTICAL_BEAD_Y + r], to: [VERTICAL_CORD_X, VERTICAL_ROW_H], color: BOUGH.spine, width: 1.6 }]),
+    ...(first ? [] : [{ kind: "line" as const, from: [VERTICAL_CORD_X, 0], to: [VERTICAL_CORD_X, VERTICAL_BEAD_Y - r], color: CREW.border, width: 1.6 }]),
+    ...(last ? [] : [{ kind: "line" as const, from: [VERTICAL_CORD_X, VERTICAL_BEAD_Y + r], to: [VERTICAL_CORD_X, VERTICAL_ROW_H], color: CREW.border, width: 1.6 }]),
     {
       kind: "circle",
       center: [VERTICAL_CORD_X, VERTICAL_BEAD_Y],
       radius: r,
-      fill: BOUGH.nodeDisc,
+      fill: CREW.surfaceInset,
       stroke: tone,
       strokeWidth: bead.kind === "start" || bead.kind === "end" || bead.kind === "report" ? 2.2 : 1.6,
     },
@@ -98,10 +96,8 @@ export function renderBeadList(view: View, p: BeadListProps): UiNode {
   const loading = Boolean(p.loading)
   const beads = p.timeline.beads
   const rows: UiNode[] = beads.map((bead, i) => {
-    const tone = beadTone(bead, p.role)
     const isReport = bead.kind === "report"
-    const isCap = bead.kind === "start" || bead.kind === "end"
-    const color: Color = bead.error ? "status-danger" : isReport ? "text-strong" : isCap ? "text-weak" : "text-base"
+    const color: Color = bead.error ? CREW.dangerText : isReport ? CREW.text : CREW.textSoft
     return ui.row(
       {
         key: `bead-row-${bead.id}`,
@@ -117,7 +113,7 @@ export function renderBeadList(view: View, p: BeadListProps): UiNode {
         ui.text(bead.label, {
           key: `bead-label-${bead.id}`,
           size: 10.5,
-          weight: isReport ? "medium" : "regular",
+          weight: isReport ? "semibold" : "regular",
           color,
           grow: 1,
           minW: 0,
@@ -130,7 +126,7 @@ export function renderBeadList(view: View, p: BeadListProps): UiNode {
               ui.text(bead.clock, {
                 key: `bead-clock-${bead.id}`,
                 size: 8.5,
-                color: "text-weaker",
+                color: CREW.textMuted,
                 mono: true,
                 tabular: true,
                 shrink: true,
@@ -147,7 +143,7 @@ export function renderBeadList(view: View, p: BeadListProps): UiNode {
           ui.text("Reading what it did…", {
             key: "bead-loading",
             size: 10,
-            color: "text-weaker",
+            color: CREW.textMuted,
             pl: 22,
             pb: 2,
           }),
@@ -159,7 +155,7 @@ export function renderBeadList(view: View, p: BeadListProps): UiNode {
           ui.text("No narration recorded for this run yet.", {
             key: "bead-empty",
             size: 10,
-            color: "text-weaker",
+            color: CREW.textMuted,
             pl: 22,
             pt: 2,
           }),
