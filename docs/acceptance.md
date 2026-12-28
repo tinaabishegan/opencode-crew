@@ -767,3 +767,61 @@ version `4a41d27`, with `server`, `rpc` and `gui` features, and `/api/plugin/gui
 resolves its GUI manifest to the npm cache copy (`...\node_modules\opencode-crew\gui\plugin.toml`,
 version `1.0.0`). The real Desktop window reloaded the Bough panel from that package copy with
 no consent dialog left open: Overview header, rail and tree rendered with the coordinator node.
+
+### 2026-12-28: Release 1.1.0 — deep skills, DevOps role, swarm support
+
+Crew is packaged as `opencode-crew@1.1.0` (`package.json`, `package-lock.json` root and
+`packages[""]`, `gui/plugin.toml`).
+
+**DevOps role.** A fifth hidden agent `crew-devops` (`mode: "subagent"`, colour `#f59e0b`,
+`server` icon) handles CI/CD workflows, Docker/Compose, Kubernetes/Helm, Terraform/OpenTofu,
+release/deployment configs and observability. Config adds `roles.devops: { agent:
+"crew-devops", model: null, maxParallel: 2 }`. DevOps workers get their own branch and
+worktree and flow through the unchanged review -> merge -> QA gates. `crew_dispatch` enforces
+`roles.developer.maxParallel` for developers and `roles.devops.maxParallel` for devops
+independently, and file-claim overlap is checked across both worktree roles. `crew_retry`
+preserves the role/agent/model on a fresh worktree. Permissions add a devops local-validation
+allow-list (`docker build`, `docker compose config`/`build`, `actionlint`, `shellcheck`,
+`hadolint`, `yamllint`, `terraform fmt -check`/`validate`, `tofu validate`, `helm
+lint`/`template`, `kubectl --dry-run=client`, read-only `gh ... view|list`); deploy/apply/
+remote/install commands stay `ask`; `git push` stays denied. The GUI model picker and role
+badges include `devops` (pure `gui/lib/roles.ts` mapping, delegated from `gui/theme.ts`).
+
+**Swarm support.** Developer and devops permission sets use `subagent * deny` followed by
+allows for the built-in `explore` and `general` subagents (last match wins). Researchers,
+reviewers and QA keep subagent denied. `docs/spike-findings.md` R10 records the live probe:
+a custom `mode: "subagent"` agent spawned `explore` and `general` through the native subagent
+tool, with `experimental.subagent_depth` default 2 allowing one nested level.
+
+**Seven deep skills.** `crew-orchestrate`, `crew-verify` (new shared verification playbook),
+`crew-research`, `crew-develop`, `crew-devops` (new), `crew-review`, `crew-qa-e2e`. Each
+`SKILL.md` is a focused playbook with frontmatter descriptions starting "Use when", and heavy
+detail lives in linked `references/*.md` loaded on demand. Content covers the verification
+pyramid and gate discovery, lint rules without suppression, type checks, test authoring and
+integrity auditing, Playwright/browser QA, layered review with severity, CI/CD and
+container/infrastructure validation, pipeline supply-chain security, coordinator briefs and
+escalation/retry tables, swarm protocol (Frame -> Fan-out -> Aggregate -> Report), and
+read-only research with git archaeology. `test/crew/skills.test.ts` pins the seven ids in
+order, "Use when" descriptions, required coverage terms, linked reference existence/links,
+per-skill minimum sizes, no duplicated sentences, and the smoke check. Baseline and
+post-write pressure probes are recorded in `docs/skills-evals/2026-12-28-baseline.md` and
+`2026-12-28-post.md`.
+
+**Verification.** `npm test` passes (283 tests, 0 failures) and `npm run typecheck` is clean.
+Committed as `5edb1e6 add deep skill playbooks, devops role and swarm support` on `main`
+(pushed to GitHub; includes the earlier `5bac363` devops engine/config/permissions and
+`c66e5c9` panel/model-picker commits).
+
+**Verified live.** `opencode plugin list` shows `crew` at `5edb1e6` from
+`github:tinaabishegan/opencode-crew#main`. After `opencode plugin update
+'github:tinaabishegan/opencode-crew#main'`, the running host service (`/api/plugin`) reports
+`crew` active from package target `github:tinaabishegan/opencode-crew#main` at version
+`5edb1e6...` with `server`, `rpc` and `gui` features; `/api/plugin/gui?id=crew` resolves its
+manifest to the cache copy `...\node_modules\opencode-crew\gui\plugin.toml` (version `1.1.0`)
+containing all seven skill directories. The host's live skill catalog reloaded with the new
+descriptions (including `crew-verify` and `crew-devops`). A fresh `/ship` run with a live
+DevOps task was not part of this pass; role routing, permissions and gates are covered by the
+283 tests.
+
+**Still open.** npm publish of `opencode-crew` remains blocked on npm login/account; GitHub is
+the working distribution path.
