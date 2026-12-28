@@ -165,6 +165,73 @@ test("a failing storage write keeps in-memory state, surfaces persistError in th
   assert.equal(fresh.deps.stored.has("crew/root/r"), false)
 })
 
+test("the observer resubscribes when the host event stream closes and keeps reducing later events", async () => {
+  const { deps, roots, engine } = setup()
+  let subscriptions = 0
+  const original = deps.events.subscribe.bind(deps.events)
+  deps.events.subscribe = (types, signal) => {
+    subscriptions += 1
+    if (subscriptions === 1) {
+      // Simulate the host closing the stream after one event (e.g. a plugin instance
+      // reload): the observer must open a fresh subscription, not go silent forever.
+      return (async function* () {
+        yield {
+          id: "stream-1",
+          type: "session.created",
+          at: 1000,
+          data: { sessionID: "w1", parentID: "r", title: "@api-tests", agent: "crew-developer" },
+        }
+      })()
+    }
+    return original(types, signal)
+  }
+  const stop = startObserver(deps, roots, engineHandlers(engine), { resubscribeMs: 5 })
+  try {
+    await until(() => roots.get("r")?.agents.has("w1") === true)
+    await until(() => subscriptions >= 2)
+    deps.push({ id: "stream-2", type: "session.execution.started", at: 1100, data: { sessionID: "w1" } })
+    await until(() => roots.get("r")?.agents.get("w1")?.state === "thinking")
+    deps.push({ id: "stream-3", type: "session.execution.succeeded", at: 1200, data: { sessionID: "w1" } })
+    await until(() => roots.get("r")?.agents.get("w1")?.state === "idle")
+  } finally {
+    stop()
+  }
+})
+
+test("one failing event is logged and does not kill the observer", async () => {
+  const { deps, roots, engine } = setup()
+  const root = await roots.hydrate("r")
+  const realGet = root.agents.get.bind(root.agents)
+  let failOnce = true
+  root.agents.get = ((key: string) => {
+    if (failOnce) {
+      failOnce = false
+      throw new Error("boom")
+    }
+    return realGet(key)
+  }) as typeof root.agents.get
+  const stop = startObserver(deps, roots, engineHandlers(engine))
+  try {
+    deps.push({
+      id: "bad-1",
+      type: "session.created",
+      at: 1000,
+      data: { sessionID: "w1", parentID: "r", title: "@api-tests", agent: "crew-developer" },
+    })
+    await until(() => deps.logs.warn.some((line) => line.includes("event handling failed") && line.includes("boom")))
+    assert.equal(root.agents.has("w1"), false, "the failing event was dropped")
+    deps.push({
+      id: "good-2",
+      type: "session.created",
+      at: 1100,
+      data: { sessionID: "w1", parentID: "r", title: "@api-tests", agent: "crew-developer" },
+    })
+    await until(() => root.agents.has("w1") === true)
+  } finally {
+    stop()
+  }
+})
+
 test("the observer retries a failed persist after storage recovers, clears persistError and publishes the recovery", async () => {
   const { deps, roots, engine } = setup()
   let fail = true

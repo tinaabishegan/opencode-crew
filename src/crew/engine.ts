@@ -19,6 +19,7 @@ import {
 import { formatModel, resolveModel, validateModel } from "./models.ts"
 import { buildBrief } from "./prompts.ts"
 import { reconcileRoot } from "./reconcile.ts"
+import { SKILL_IDS, skillSmokeCheck } from "./skills.ts"
 import { addAsk, appendFeed, applyEvent, applyTask, refreshPendingAsks, settleAsk, setPresence, type RootState } from "./state.ts"
 import {
   abandonTask,
@@ -51,7 +52,7 @@ import {
 import type { CrewDeps } from "./deps.ts"
 import type { Roots } from "./roots.ts"
 import type { ActResult } from "../rpc.ts"
-import type { CrewConfig, CrewEvent, CrewTask, ModelRef, PendingAsk, RoleKey, RoleModel } from "./types.ts"
+import type { AgentNode, AgentState, CrewConfig, CrewEvent, CrewTask, ModelRef, PendingAsk, RoleKey, RoleModel } from "./types.ts"
 
 /**
  * Crew workflow engine: the only place that mutates a root on behalf of a tool
@@ -197,6 +198,12 @@ export interface RetryResult {
   data?: RetryData
 }
 
+/** Bundled skill registration state reported in the `crew_status` smoke check. */
+export interface SkillStatus {
+  registered: string[]
+  missing: string[]
+}
+
 export interface CrewEngine {
   /** Set an agent's agent-written presence headline (`crew_update`). */
   presence(root: RootState, sessionID: string, note: string, now: number): Promise<boolean>
@@ -230,6 +237,10 @@ export interface CrewEngine {
   onCrewEvent(root: RootState, ev: CrewEvent): Promise<void>
   /** `crew_dispatch` tool: create a task and its worker session (developer worktree or researcher). */
   dispatch(sessionID: string, input: unknown): Promise<DispatchResult>
+  /** `crew_status` tool: compact text snapshot of tasks, active agents, asks, needs, models and skills (≤ 40 lines). */
+  status(sessionID: string, input: unknown): Promise<ToolOutcome>
+  /** Install the provider that reports bundled skill registration state for `crew_status`. */
+  setSkillStatus(provider: (() => SkillStatus) | null): void
   /** `crew_review` tool: start a review round for a building developer task. */
   reviewHandler(sessionID: string, input: unknown): Promise<ReviewResult>
   /** `crew_verdict` tool: reviewer (and QA) verdict, accepted only from the task's role session. */
@@ -1778,6 +1789,110 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     }
   }
 
+  const ACTIVE_STATES: ReadonlySet<AgentState> = new Set<AgentState>(["thinking", "tool", "waiting", "blocked"])
+  let skillStatusProvider: (() => SkillStatus) | null = null
+  const setSkillStatus: CrewEngine["setSkillStatus"] = (provider) => {
+    skillStatusProvider = provider
+  }
+
+  const agentStateText = (a: AgentNode): string => `${a.state}${a.activity ? `: ${a.activity}` : ""}`
+
+  function taskStatusLine(t: CrewTask, root: RootState): string {
+    const workerAgent = t.workerSessionID ? root.agents.get(t.workerSessionID) : undefined
+    const worker = workerAgent
+      ? `${workerAgent.name} (${agentStateText(workerAgent)})`
+      : t.workerSessionID
+        ? `${t.workerSessionID} (not in tree)`
+        : "—"
+    const review = t.review ? `${t.review.verdict} (round ${t.review.round})` : "—"
+    const merge = t.merge ? (t.merge.commit ? t.merge.commit.slice(0, 7) : "merged") : "—"
+    const qa = t.qa
+      ? `${t.qa.status}${t.qa.agentOnly ? " (agent-only)" : ""}${t.qa.agentVerdict ? `, agent ${t.qa.agentVerdict}` : ""}`
+      : "—"
+    const attempt = t.attempt > 1 ? `, attempt ${t.attempt}` : ""
+    const stalled = t.health === "stalled" && t.stalledReason ? ` (${t.stalledReason})` : ""
+    const failure = t.failure ? `; failure: ${oneLine(t.failure, 180)}` : ""
+    return `- ${t.id} ${t.title}: ${t.stage}, health ${t.health}${attempt}${stalled}; worker ${worker}; review ${review}; merge ${merge}; QA ${qa}${failure}`
+  }
+
+  /**
+   * `crew_status`: a compact text picture for the coordinator, capped at 40
+   * lines. It never mutates state; every section elides with a count so the
+   * budget holds for any crew size.
+   */
+  const status: CrewEngine["status"] = async (sessionID, rawInput) => {
+    const input = isObj(rawInput) ? rawInput : {}
+    const root = await roots.hydrate(sessionID)
+    if (sessionID !== root.rootID) {
+      return { ok: false, content: "crew_status is the coordinator's tool: only the coordinator session can read the crew status." }
+    }
+    const taskID = str(input.taskID)
+    let tasks = root.tasks
+    if (taskID) {
+      const task = findTask(root.tasks, taskID)
+      if (!task) {
+        const known = root.tasks.length > 0 ? ` (known: ${root.tasks.map((t) => t.id).join(", ")})` : ""
+        return { ok: false, content: `unknown task "${taskID}"${known}.` }
+      }
+      tasks = [task]
+    }
+
+    const lines: string[] = [`Crew status: ${root.title}`]
+    if (root.persistError) lines.push(`State not saved: ${oneLine(root.persistError, 120)}`)
+
+    // Tasks: one compact line each, capped at 10 (+ elision line).
+    lines.push(`Tasks (${tasks.length}):`)
+    const MAX_TASKS = 10
+    if (tasks.length === 0) {
+      lines.push("- none yet (crew_dispatch starts one)")
+    } else {
+      for (const t of tasks.slice(0, MAX_TASKS)) lines.push(taskStatusLine(t, root))
+      if (tasks.length > MAX_TASKS) {
+        lines.push(`- … and ${tasks.length - MAX_TASKS} more task(s); pass taskID to focus one`)
+      }
+    }
+
+    // Active agents: whoever is thinking, in a tool, waiting or blocked.
+    const active = [...root.agents.values()].filter((a) => ACTIVE_STATES.has(a.state))
+    lines.push(`Active agents (${active.length}):`)
+    const MAX_AGENTS = 5
+    for (const a of active.slice(0, MAX_AGENTS)) {
+      const who = `${a.name} ${a.role}${a.taskID ? ` [${a.taskID}]` : ""}`
+      lines.push(`- ${who}: ${a.state} — ${a.activity || "…"}`)
+    }
+    if (active.length > MAX_AGENTS) lines.push(`- … and ${active.length - MAX_AGENTS} more active agent(s)`)
+
+    // Worker asks waiting on the coordinator (never Needs you items).
+    const asks = root.asks.filter((a) => !a.escalated)
+    lines.push(`Asks waiting on you (${asks.length}):`)
+    const MAX_ASKS = 5
+    for (const a of asks.slice(0, MAX_ASKS)) {
+      lines.push(`- ${a.id} from ${a.agentName}${a.taskID ? ` [${a.taskID}]` : ""}: ${a.title}`)
+    }
+    if (asks.length > MAX_ASKS) lines.push(`- … and ${asks.length - MAX_ASKS} more ask(s)`)
+
+    // Human-facing Needs you count and titles.
+    lines.push(`Needs you: ${root.needs.length}`)
+    const MAX_NEEDS = 4
+    for (const n of root.needs.slice(0, MAX_NEEDS)) lines.push(`- ${n.title}`)
+    if (root.needs.length > MAX_NEEDS) lines.push(`- … and ${root.needs.length - MAX_NEEDS} more item(s)`)
+
+    // Effective models and the bundled-skill smoke check.
+    const config = await loadConfig(root)
+    const table = effectiveModels(root, config, await coordinatorModelOf(root))
+    lines.push("Models:")
+    for (const line of formatModelsTable(table).split("\n")) lines.push(line)
+    const skills = skillStatusProvider ? skillStatusProvider() : { registered: [], missing: [...SKILL_IDS] }
+    lines.push(skillSmokeCheck(skills.registered).line)
+
+    // Final guard: never exceed the 40-line budget, whatever the inputs.
+    if (lines.length > 40) {
+      lines.length = 39
+      lines.push("- … status truncated (use taskID to focus one task)")
+    }
+    return { ok: true, content: lines.join("\n") }
+  }
+
   const wake: CrewEngine["wake"] = async (root, text) => {
     await wakeCoordinator(deps, root.rootID, text)
   }
@@ -1797,6 +1912,8 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     resolvePermission,
     onCrewEvent,
     dispatch,
+    status,
+    setSkillStatus,
     reviewHandler,
     verdictHandler,
     mergeHandler,

@@ -227,6 +227,7 @@ export default Plugin.define({
       }
     }
     myHub.skills = { registered: registeredSkills, missing: missingSkills }
+    myHub.engine.setSkillStatus(() => myHub.skills)
 
     // Hidden role agents (registered per location so project instructions and
     // roles.qa.browser from that project's crew.json apply) and the /ship command.
@@ -271,20 +272,12 @@ export default Plugin.define({
         // registration already gone
       }
       myHub.refs -= 1
-      if (myHub.refs <= 0) {
-        try {
-          myHub.stopObserver?.()
-        } catch {
-          // ignore
-        }
-        myHub.stopObserver = null
-        try {
-          myHub.engine.dispose()
-        } catch {
-          // ignore
-        }
-        if (store[HUB_KEY] === myHub) delete store[HUB_KEY]
-      }
+      // Keep the process-wide hub (its state, RPC registration and observer) alive
+      // for the life of the server. OpenCode disposes and re-creates per-location
+      // plugin instances during normal operation; tearing the hub down when the
+      // last instance is disposed would leave the GUI RPC and tool registrations
+      // pointing at a frozen hub with a stopped observer. The observer itself
+      // reconnects if the host closes its event stream. The process exit cleans up.
     }
   },
 })

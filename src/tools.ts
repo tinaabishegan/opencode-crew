@@ -224,6 +224,28 @@ export function crewDispatchTool(engine: CrewEngine): ToolDef {
   }
 }
 
+const STATUS_SCHEMA = {
+  type: "object",
+  properties: {
+    taskID: {
+      type: "string",
+      minLength: 1,
+      description: "Optional task id (e.g. T-1) to show only that task.",
+    },
+  },
+  additionalProperties: false,
+} as const
+
+export function crewStatusTool(engine: CrewEngine): ToolDef {
+  return {
+    name: "status",
+    description:
+      "Coordinator: compact text snapshot of the crew (at most 40 lines): tasks with stage, health, worker state, review, merge and QA; active agents; worker asks waiting on you; your human-facing Needs you count; effective per-role models; and the bundled-skill smoke check. Optional taskID narrows the task list to one task. Read-only — it changes nothing.",
+    input: STATUS_SCHEMA as unknown as Record<string, unknown>,
+    execute: (input, context) => engine.status(context.sessionID, input),
+  }
+}
+
 const REVIEW_SCHEMA = {
   type: "object",
   properties: {
@@ -373,6 +395,7 @@ export function crewToolDefs(engine: CrewEngine): ToolDef[] {
     crewDecideTool(engine),
     crewEscalateTool(engine),
     crewDispatchTool(engine),
+    crewStatusTool(engine),
     crewReviewTool(engine),
     crewVerdictTool(engine),
     crewMergeTool(engine),

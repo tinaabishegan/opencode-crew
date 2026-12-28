@@ -99,6 +99,8 @@ const MAX_PERSIST_RETRIES = 5
 export interface ObserveOptions {
   /** Base delay before retrying a failed state persist (default 2000 ms; doubles per attempt). */
   persistRetryMs?: number
+  /** Delay before reopening the host event subscription after it closes unexpectedly (default 1000 ms). */
+  resubscribeMs?: number
 }
 
 type Obj = Record<string, unknown>
@@ -270,80 +272,118 @@ export function startObserver(deps: CrewDeps, roots: Roots, handlers: ObserveHan
     return cur
   }
 
-  const run = (async () => {
-    try {
-      const stream = deps.events.subscribe([...OBSERVED_EVENT_TYPES], abort.signal)
-      for await (const ev of stream) {
-        if (stopped || abort.signal.aborted) break
-        if (!ev || typeof ev.type !== "string" || !OBSERVED.has(ev.type)) continue
-        const d: Obj = isObj(ev.data) ? ev.data : {}
-        const sid = str(d.sessionID)
-        let rootID: string | undefined
-        if (ev.type === "session.created") {
-          const crewRoot = crewRootFromMetadata(d.metadata)
-          if (crewRoot) {
-            rootID = crewRoot
-          } else if (str(d.parentID)) {
-            rootID = await rootIdForSession(str(d.parentID)!)
-          } else {
-            rootID = sid
-          }
-        } else if (sid) {
-          rootID = await rootIdForSession(sid)
-        }
-        if (!rootID) continue
-        if (isDuplicate(rootID, ev.id)) continue
+  const resubscribeMs =
+    typeof options.resubscribeMs === "number" && Number.isFinite(options.resubscribeMs) && options.resubscribeMs >= 0
+      ? options.resubscribeMs
+      : 1000
 
-        let root: RootState
-        try {
-          root = await roots.hydrate(rootID)
-        } catch (err) {
-          warn(`observer hydrate failed for ${rootID}: ${String(err)}`)
-          continue
-        }
-        const now = deps.now()
-        const needsBefore = root.needs.length
-        const changed = applyEvent(root, ev, now)
-        try {
-          handlers.onEngineEvent?.(root, ev)
-        } catch (err) {
-          warn(`onEngineEvent handler failed: ${String(err)}`)
-        }
-        if (!changed) continue
-        const needsChanged = root.needs.length !== needsBefore
-
-        try {
-          handlers.onEvent?.(root, ev)
-        } catch (err) {
-          warn(`onEvent handler failed: ${String(err)}`)
-        }
-        if ((ev.type === "permission.asked" || ev.type === "form.created") && sid && sid !== root.rootID) {
-          try {
-            handlers.onAsk?.(root, ev)
-          } catch (err) {
-            warn(`onAsk handler failed: ${String(err)}`)
-          }
-        }
-        if ((ev.type === "permission.replied" || ev.type === "form.replied" || ev.type === "form.cancelled") && sid && sid !== root.rootID) {
-          try {
-            handlers.onAskReplied?.(root, ev)
-          } catch (err) {
-            warn(`onAskReplied handler failed: ${String(err)}`)
-          }
-        }
-        if (sid && (ev.type === "session.execution.succeeded" || ev.type === "session.execution.failed" || ev.type === "session.execution.interrupted")) {
-          const outcome: SessionOutcome =
-            ev.type === "session.execution.succeeded" ? "succeeded" : ev.type === "session.execution.failed" ? "failed" : "interrupted"
-          try {
-            handlers.onSessionEnd?.(root, sid, outcome)
-          } catch (err) {
-            warn(`onSessionEnd handler failed: ${String(err)}`)
-          }
-        }
-        schedule(root, needsChanged)
+  const wait = (ms: number): Promise<void> =>
+    new Promise((resolve) => {
+      const t = setTimeout(resolve, ms)
+      if (typeof t === "object" && t !== null && "unref" in t && typeof (t as { unref?: () => void }).unref === "function") {
+        ;(t as { unref: () => void }).unref()
       }
+    })
+
+  async function processEvent(ev: CrewEvent): Promise<void> {
+    if (!ev || typeof ev.type !== "string" || !OBSERVED.has(ev.type)) return
+    const d: Obj = isObj(ev.data) ? ev.data : {}
+    const sid = str(d.sessionID)
+    let rootID: string | undefined
+    if (ev.type === "session.created") {
+      const crewRoot = crewRootFromMetadata(d.metadata)
+      if (crewRoot) {
+        rootID = crewRoot
+      } else if (str(d.parentID)) {
+        rootID = await rootIdForSession(str(d.parentID)!)
+      } else {
+        rootID = sid
+      }
+    } else if (sid) {
+      rootID = await rootIdForSession(sid)
+    }
+    if (!rootID) return
+    if (isDuplicate(rootID, ev.id)) return
+
+    let root: RootState
+    try {
+      root = await roots.hydrate(rootID)
     } catch (err) {
-      if (!stopped && !abort.signal.aborted) warn(`observer stopped with error: ${String(err)}`)
+      warn(`observer hydrate failed for ${rootID}: ${String(err)}`)
+      return
+    }
+    let now: number
+    let needsBefore: number
+    let changed: boolean
+    try {
+      now = deps.now()
+      needsBefore = root.needs.length
+      changed = applyEvent(root, ev, now)
+    } catch (err) {
+      // One malformed event must never stop observation of everything after it.
+      warn(`observer event handling failed for ${ev.type}: ${err instanceof Error ? err.message : String(err)}`)
+      return
+    }
+    try {
+      handlers.onEngineEvent?.(root, ev)
+    } catch (err) {
+      warn(`onEngineEvent handler failed: ${String(err)}`)
+    }
+    if (!changed) return
+    const needsChanged = root.needs.length !== needsBefore
+
+    try {
+      handlers.onEvent?.(root, ev)
+    } catch (err) {
+      warn(`onEvent handler failed: ${String(err)}`)
+    }
+    if ((ev.type === "permission.asked" || ev.type === "form.created") && sid && sid !== root.rootID) {
+      try {
+        handlers.onAsk?.(root, ev)
+      } catch (err) {
+        warn(`onAsk handler failed: ${String(err)}`)
+      }
+    }
+    if ((ev.type === "permission.replied" || ev.type === "form.replied" || ev.type === "form.cancelled") && sid && sid !== root.rootID) {
+      try {
+        handlers.onAskReplied?.(root, ev)
+      } catch (err) {
+        warn(`onAskReplied handler failed: ${String(err)}`)
+      }
+    }
+    if (sid && (ev.type === "session.execution.succeeded" || ev.type === "session.execution.failed" || ev.type === "session.execution.interrupted")) {
+      const outcome: SessionOutcome =
+        ev.type === "session.execution.succeeded" ? "succeeded" : ev.type === "session.execution.failed" ? "failed" : "interrupted"
+      try {
+        handlers.onSessionEnd?.(root, sid, outcome)
+      } catch (err) {
+        warn(`onSessionEnd handler failed: ${String(err)}`)
+      }
+    }
+    schedule(root, needsChanged)
+  }
+
+  const run = (async () => {
+    while (!stopped && !abort.signal.aborted) {
+      try {
+        const stream = deps.events.subscribe([...OBSERVED_EVENT_TYPES], abort.signal)
+        for await (const ev of stream) {
+          if (stopped || abort.signal.aborted) break
+          try {
+            await processEvent(ev)
+          } catch (err) {
+            warn(`observer event failed: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+      } catch (err) {
+        if (!stopped && !abort.signal.aborted) warn(`observer stream error: ${String(err)}`)
+      }
+      if (stopped || abort.signal.aborted) break
+      // The host closed our subscription (for example while reloading plugin
+      // instances): reopen it instead of going silent for the rest of the process.
+      warn("observer event stream ended; resubscribing")
+      if (resubscribeMs > 0) await wait(resubscribeMs)
+      else await Promise.resolve()
     }
   })()
 
