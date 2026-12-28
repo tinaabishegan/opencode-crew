@@ -53,7 +53,7 @@ export interface AgentNode {
   tool?: { name: string; since: number; status: "running" | "ok" | "error" }
   taskID?: string
   worktree?: { name: string; branch: string; directory: string }
-  time: { startedAt?: number; updatedAt: number; endedAt?: number }
+  time: { startedAt?: number; createdAt?: number; updatedAt: number; endedAt?: number }
   /** Last assistant text excerpt. */
   report?: string
   /** Touched paths (from edit/write tool inputs), capped at 20. */

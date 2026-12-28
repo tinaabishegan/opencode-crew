@@ -19,7 +19,7 @@ import {
 } from "../lib/selectors.ts"
 import { BOUGH_HEADER_HEIGHT, railWidth, treeWidth } from "../lib/bough.ts"
 import { renderNeedsYou } from "./NeedsYou.ts"
-import { renderBoughTree } from "./BoughTree.ts"
+import { renderChronology } from "./Chronology.ts"
 import { renderInspector, renderTaskRail } from "./Rail.ts"
 import { renderDetailDrawer, type ConfirmOptions } from "./DetailDrawer.ts"
 import { renderTimeline, type TimelineHover } from "./Timeline.ts"
@@ -118,6 +118,8 @@ function treeVersion(snap: CrewSnapshot, ui: UiState, width: number, height: num
         a.worktree?.branch ?? "",
         a.files.length,
         a.report ?? "",
+        a.time.createdAt ?? "",
+        a.time.startedAt ?? "",
         a.time.endedAt ?? "",
       ].join("~"),
     )
@@ -202,6 +204,7 @@ function tasksVersion(snap: CrewSnapshot): string {
         t.workerSessionID ?? "",
         t.reviewerSessionID ?? "",
         t.qaSessionID ?? "",
+        t.time.createdAt,
         t.time.updatedAt,
         t.stalledReason ?? "",
         t.failure ?? "",
@@ -811,17 +814,14 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
       )
     } else {
       const boughNode = view.Memo("bough-tree-section", treeVersion(snap, st, tw, bodyH), () =>
-        renderBoughTree(view, {
+        renderChronology(view, {
           snap,
-          collapsed: st.collapsed,
           selectedId: st.selectedId,
           filter: st.filter,
           query: st.query,
           reducedMotion: p.reducedMotion,
           width: tw,
-          height: bodyH,
           onSelect: (id) => p.onAction({ type: "select", id }),
-          onToggleCollapse: (id) => p.onAction({ type: "toggleCollapse", id }),
         }),
       )
       treePane = ui.col(

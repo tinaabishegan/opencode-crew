@@ -968,3 +968,42 @@ against the live snapshot JSON: 12 tasks summarized as `All 12 tasks done.` with
 fallback for old mid-word reports. Desktop GUI reload was not restarted in this
 pass; the panel is verified by typecheck, unit tests and snapshot-level helper
 output.
+
+### 2026-12-28: Release 1.4.0 - chronological Overview with time and overall progress
+
+Crew is packaged as `opencode-crew@1.4.0`.
+
+**Why.** On the finished 12-task session the Overview tree still grouped every
+worker, reviewer and QA session by role onto two curved spines, so all 37
+agents appeared at once with no order or elapsed time: it read as a static org
+chart rather than a story of 12 tasks that ran one after another in phases.
+
+**Panel changes.** The Overview's tree pane is now a chronological timeline
+(`gui/view/Chronology.ts`, pure model in `gui/lib/chronology.ts`). Tasks are
+chapters ordered by when they were planned and ran (`time.createdAt`, then
+T-number), stacked top to bottom. Each chapter is one task: its id, title,
+status, start clock and duration; beneath it, its lifecycle phases lay out left
+to right - worker (developer/devops/researcher) -> reviewer -> QA - each as a
+role-coloured card with the agent's live line, state glyph, helper count and
+click-to-inspect. A left progress spine carries one bead per task (percent and
+start clock, done/active/queued/failed tone), with a fill and playhead tied to
+overall plan progress, so vertical position is time and spine height is
+progress. The sticky header shows the coordinator hub, plan heading, live
+headline, done/total and percent, plus a start clock -> overall progress bar ->
+end clock timeline with total span and duration. Nodes from the original
+Bough tree remain available in the codebase, but the Overview now presents
+time as the third dimension. The idle-agent `now` line fix (`8d18f02`) is
+included.
+
+**Server changes.** Hydration now carries each session's `time.created` /
+`time.updated` into the agent's `time.createdAt` / `time.updatedAt`, and live
+`session.created` events record creation time from either top-level fields or
+the nested `time` block, so the timeline can order agents by when they
+actually started.
+
+**Verification.** `npm test` passes (312 tests, 0 failures) and `npm run
+typecheck` is clean. New tests cover chronological task ordering, chapter
+phase mapping and states, phase agent selection, timeline span, layout
+geometry, duration/clock formatting, and agent creation-time hydration and
+live-event capture. The live host loads the new plugin and the legacy session
+snapshot exposes creation timestamps for all 37 agents and 12 tasks.

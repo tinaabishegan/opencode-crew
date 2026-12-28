@@ -287,10 +287,19 @@ function onSessionCreated(root: RootState, d: Obj, now: number): boolean {
   const title = str(d.title) ?? str(d.name)
   const agentId = str(d.agent) ?? str(d.agentID) ?? str(d.agentId)
   const model = toModelRef(d.model)
+  const time = isObj(d.time) ? d.time : null
+  const rawCreated = typeof d.createdAt === "number" ? d.createdAt : time?.created
+  const rawUpdated = typeof d.updatedAt === "number" ? d.updatedAt : time?.updated
+  const createdAt = typeof rawCreated === "number" && Number.isFinite(rawCreated) ? rawCreated : undefined
+  const sessionUpdatedAt = typeof rawUpdated === "number" && Number.isFinite(rawUpdated) ? rawUpdated : now
 
   const existing = root.agents.get(sid)
   if (existing) {
     let changed = false
+    if (createdAt !== undefined && existing.time.createdAt === undefined) {
+      existing.time.createdAt = createdAt
+      changed = true
+    }
     if (agentId && agentId !== existing.agent) {
       existing.agent = agentId
       changed = true
@@ -328,7 +337,7 @@ function onSessionCreated(root: RootState, d: Obj, now: number): boolean {
     state: "idle",
     activity: "Idle",
     ...(taskID ? { taskID } : {}),
-    time: { updatedAt: now },
+    time: { ...(createdAt !== undefined ? { createdAt } : {}), updatedAt: sessionUpdatedAt },
     files: [],
   }
   if (role === "coordinator") agent.pendingAsks = 0

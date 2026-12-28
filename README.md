@@ -16,7 +16,7 @@ Crew never records tokens, cost or usage — there are no such fields in the sna
 
 ## Install
 
-Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.3.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
+Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.4.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
 
 ```sh
 opencode plugin add 'github:tinaabishegan/opencode-crew#main'

@@ -1,6 +1,6 @@
 id = "crew"
 name = "Crew"
-version = "1.3.0"
+version = "1.4.0"
 description = "Live agent tree, escalation ladder and gated multi-agent workflow"
 contract = "1.22"
 entry = "init.ts"

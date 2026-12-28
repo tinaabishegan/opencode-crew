@@ -105,6 +105,8 @@ function sessionEventData(s: SessionRecord): Obj {
   if (s.agent) data.agent = s.agent
   if (s.model) data.model = s.model
   if (s.metadata) data.metadata = s.metadata
+  if (typeof s.time?.created === "number" && Number.isFinite(s.time.created)) data.createdAt = s.time.created
+  if (typeof s.time?.updated === "number" && Number.isFinite(s.time.updated)) data.updatedAt = s.time.updated
   return data
 }
 

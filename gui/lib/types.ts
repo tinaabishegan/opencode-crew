@@ -42,7 +42,7 @@ export interface AgentNode {
   tool?: { name: string; since: number; status: "running" | "ok" | "error" }
   taskID?: string
   worktree?: AgentWorktree
-  time: { startedAt?: number; updatedAt: number; endedAt?: number }
+  time: { startedAt?: number; createdAt?: number; updatedAt: number; endedAt?: number }
   report?: string
   files: string[]
 }

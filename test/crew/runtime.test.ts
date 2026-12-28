@@ -167,6 +167,49 @@ test("hydrate rebuilds Needs you, pending asks and the report from live permissi
   assert.equal(root.feed.some((f) => /cost|token/i.test(f.text)), false)
 })
 
+test("hydrate carries each session's creation time into the agent timeline", async () => {
+  const deps = createFakeDeps({ directory: "D:/proj" })
+  deps.sessionsData.set("r", { id: "r", title: "auth", agent: "build", directory: "D:/proj", time: { created: 1000, updated: 5000 } })
+  deps.sessionsData.set("w1", {
+    id: "w1",
+    agent: "crew-developer",
+    directory: "D:/proj",
+    metadata: { crew: { rootID: "r", taskID: "T-1", role: "developer", parentID: "r" } },
+    time: { created: 2000, updated: 3000 },
+  })
+  const roots = createRoots(deps)
+  const snap = await roots.snapshot("r")
+  const root = snap.agents.find((a) => a.sessionID === "r")!
+  const worker = snap.agents.find((a) => a.sessionID === "w1")!
+  assert.equal(root.time.createdAt, 1000)
+  assert.equal(worker.time.createdAt, 2000)
+  assert.equal(worker.time.updatedAt, 3000)
+})
+
+test("live session.created events with a nested time block also record creation time", async () => {
+  const deps = createFakeDeps({ directory: "D:/proj" })
+  deps.sessionsData.set("r", { id: "r", title: "auth", agent: "build", directory: "D:/proj", time: { created: 1000, updated: 1000 } })
+  const roots = createRoots(deps)
+  const stop = startObserver(deps, roots, {})
+  try {
+    deps.push(ev("session.created", { sessionID: "r", title: "auth", time: { created: 1000, updated: 1000 } }))
+    deps.push(
+      ev("session.created", {
+        sessionID: "w1",
+        parentID: "r",
+        agent: "crew-developer",
+        metadata: { crew: { rootID: "r", taskID: "T-1", role: "developer", parentID: "r" } },
+        time: { created: 2500, updated: 2600 },
+      }),
+    )
+    await until(() => roots.get("r")?.agents.has("w1") === true)
+    const root = roots.get("r")!
+    assert.equal(root.agents.get("w1")!.time.createdAt, 2500)
+  } finally {
+    stop()
+  }
+})
+
 test("an unknown stored schemaVersion is ignored and defaults are used", async () => {
   const deps = createFakeDeps({ directory: "D:/proj" })
   deps.sessionsData.set("r", { id: "r", title: "auth", agent: "build", directory: "D:/proj" })
