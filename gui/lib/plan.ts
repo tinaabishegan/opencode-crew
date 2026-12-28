@@ -326,7 +326,10 @@ export function agentDoing(agent: AgentNode, snap?: CrewSnapshot): string {
   const report = firstSentence(agent.report)
   if (readableExcerpt(report)) return clip(report, 100)
   const finished = activity.replace(/^Finished:\s*/i, "").trim()
-  if (readableExcerpt(finished)) return clip(finished, 100)
+  const quiet = finished.toLowerCase()
+  if (!generic(finished) && quiet !== "idle" && quiet !== "finished" && readableExcerpt(finished)) {
+    return clip(finished, 100)
+  }
   if (snap) {
     const task = taskForAgent(snap, agent)
     if (task) return taskStatusText(task)

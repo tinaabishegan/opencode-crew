@@ -299,6 +299,16 @@ test("agentGoal, agentDoing, agentPercent and taskForAgent narrate goal, now and
     time: { startedAt: 1, updatedAt: 30, endedAt: 30 },
   })
   assert.equal(agentDoing(legacy, snap({ tasks: [doneTask], agents: [legacy] })), "done + QA passed")
+
+  // An idle agent with no report reads its task stage rather than "Idle".
+  const quiet = agent({
+    sessionID: "w1",
+    taskID: "T-1",
+    state: "idle",
+    activity: "Idle",
+    time: { startedAt: 1, updatedAt: 30, endedAt: 30 },
+  })
+  assert.equal(agentDoing(quiet, snap({ tasks: [doneTask], agents: [quiet] })), "done + QA passed")
 })
 
 test("feed and need labels use role names for worker sessions", () => {
