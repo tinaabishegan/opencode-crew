@@ -210,7 +210,7 @@ test("live session.created events with a nested time block also record creation 
   }
 })
 
-test("roots.steps summarizes an agent session's messages into bead steps", async () => {
+test("roots.steps summarizes an agent session's messages into narrative bead steps", async () => {
   const deps = createFakeDeps({ directory: "D:/proj" })
   deps.messagesData.set("w1", [
     { id: "u1", role: "user", at: 1, text: "fix retry" },
@@ -230,9 +230,9 @@ test("roots.steps summarizes an agent session's messages into bead steps", async
   assert.deepEqual(
     steps.map((s) => [s.kind, s.label]),
     [
-      ["edit", "Edited src/retry.ts"],
-      ["shell", "Ran pnpm test"],
-      ["report", "Reported: Fixed retry and tests pass."],
+      ["edit", "Updated source files"],
+      ["shell", "Ran tests"],
+      ["report", "Reported: Fixed retry and tests pass"],
     ],
   )
   assert.deepEqual(await roots.steps("missing"), [])

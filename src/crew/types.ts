@@ -165,7 +165,7 @@ export interface AgentSegment {
 }
 
 /** One summarized bead in an agent's activity timeline ("Read 2 files", "Ran pnpm test", …). */
-export type AgentStepKind = "read" | "edit" | "search" | "shell" | "web" | "agent" | "note" | "report" | "other"
+export type AgentStepKind = "thought" | "read" | "edit" | "search" | "shell" | "web" | "agent" | "note" | "report" | "other"
 
 export interface AgentStep {
   kind: AgentStepKind

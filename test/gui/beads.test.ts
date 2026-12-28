@@ -60,18 +60,18 @@ function snap(over: Partial<CrewSnapshot> = {}): CrewSnapshot {
 }
 
 const STEPS: AgentStep[] = [
-  { kind: "read", label: "Read 2 files", detail: "a.ts · b.ts", at: 1_030_000, count: 2 },
-  { kind: "edit", label: "Edited schema.ts", at: 1_060_000 },
-  { kind: "shell", label: "Ran pnpm test", at: 1_090_000 },
-  { kind: "report", label: "Reported: All tests pass.", detail: "All tests pass.", at: 1_120_000 },
+  { kind: "thought", label: "Read the plan and inspect the repo", detail: "Let me read the plan and inspect the repo.", at: 1_030_000 },
+  { kind: "edit", label: "Updated the database schema", at: 1_060_000 },
+  { kind: "shell", label: "Verified tests and typecheck", at: 1_090_000 },
+  { kind: "report", label: "Reported: All tests pass", detail: "All tests pass.", at: 1_120_000 },
 ]
 
-test("agentBeadTimeline wraps steps with start and end beads, clocks and offsets", () => {
+test("agentBeadTimeline wraps moments with start and end beads, clocks and offsets", () => {
   const a = agent({ sessionID: "w1", taskID: "T-2" })
   const tl = agentBeadTimeline(a, snap({ tasks: [task({ id: "T-2", workerSessionID: "w1" })] }), STEPS)
   assert.deepEqual(
     tl.beads.map((b) => b.kind),
-    ["start", "read", "edit", "shell", "report", "end"],
+    ["start", "thought", "edit", "shell", "report", "end"],
   )
   assert.equal(tl.beads[0].label, "developer started · T-2")
   assert.equal(tl.beads[0].offset, "+0s")
@@ -82,20 +82,20 @@ test("agentBeadTimeline wraps steps with start and end beads, clocks and offsets
   assert.equal(tl.durationMs, 300_000)
   assert.equal(tl.duration, "5m 00s")
   assert.equal(tl.stepCount, 4)
-  assert.equal(tl.callCount, 5)
-  assert.equal(tl.summary, "4 steps · 5m 00s")
+  assert.equal(tl.callCount, 4)
+  assert.equal(tl.summary, "4 moments · 5m 00s")
 })
 
 test("agentBeadTimeline leaves the end bead open while the agent is still working", () => {
   const a = agent({ sessionID: "w1", state: "tool", time: { createdAt: 1_000_000, startedAt: 1_000_000, updatedAt: 2_000_000 } })
   const tl = agentBeadTimeline(a, snap(), STEPS.slice(0, 2))
-  assert.deepEqual(tl.beads.map((b) => b.kind), ["start", "read", "edit"])
+  assert.deepEqual(tl.beads.map((b) => b.kind), ["start", "thought", "edit"])
   assert.equal(tl.beads.some((b) => b.kind === "end"), false)
 })
 
 test("agentBeadTimeline marks failures and tolerates missing steps", () => {
   const failed = agent({ sessionID: "w1", state: "failed", time: { createdAt: 1_000_000, updatedAt: 1_005_000 } })
-  const tl = agentBeadTimeline(failed, snap(), [{ kind: "shell", label: "Ran pnpm test", at: 1_003_000, error: true }])
+  const tl = agentBeadTimeline(failed, snap(), [{ kind: "shell", label: "Verified tests", at: 1_003_000, error: true }])
   assert.equal(tl.beads[1].error, true)
   assert.equal(tl.beads.at(-1)?.label, "Failed")
   assert.equal(tl.beads.at(-1)?.error, true)

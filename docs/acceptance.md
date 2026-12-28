@@ -1040,3 +1040,44 @@ typecheck` is clean. New tests cover step classification/grouping/compaction,
 failed tools, missing steps, bead start/end/offset/summary math, chapter layout
 expansion, and `roots.steps` from messages. The live host returns beads for
 the T-2 developer of the legacy session through the new RPC.
+
+### 2026-12-28: Release 1.6.0 - narrative bead timeline for a selected agent
+
+Crew is packaged as `opencode-crew@1.6.0`.
+
+**Why.** The 1.5.0 timeline showed raw tool steps (file paths, shell commands,
+`+N more steps` placeholders), which read like a debug log rather than a human
+summary. The reader asked for short commentary in the style of Claude Code /
+Codex reasoning: what the agent was trying to do, as beads along a string.
+
+**Narrative derivation.** `MessageRecord` now captures assistant `reasoning`
+parts from `session.context` alongside text and tools. `src/crew/steps.ts`
+turns each session into at most ten commentary beats: leading inspection is
+summarized once (`Reviewed the plan and project setup`), reasoning supplies
+clean thought lines for inspection and verification moments, file edits
+collapse into semantic groups (`Wrote tests`, `Updated the database code,
+auth helpers and migrations`), fixes after a failed test merge into one edit
+beat and all later verifications merge into one closing milestone (`Verified
+tests, typecheck and build`), and human `crew_update` notes are cleaned of
+branches/commit hashes and packed into full clauses without dangling
+ellipses. Raw commands, paths, failed probes and meta tools never reach a
+label; reasoning is kept only as hover detail on thought beats. Long sessions
+are thinned by keeping notes, verification and edits first — there is no
+`+N more steps` pseudo-bead.
+
+**Panel.** The horizontal strip was replaced with a full-width vertical
+bead strand inside the expanded Overview chapter, so every moment is readable
+in place; its row height is computed from the strand length. The rail
+inspector and Details drawer render the same strand with every moment shown
+(no folding), a clock per bead, and `N moments · duration` summary. The start
+and end beads remain, and an empty run says `No narration recorded for this
+run yet.`
+
+**Verification.** `npm test` passes (323 tests, 0 failures) and `npm run
+typecheck` is clean. Tests cover reasoning extraction from session context,
+narrative labels with no raw commands/paths/ellipses, edit/verify merging,
+note clause packing, long-session thinning without an overflow placeholder,
+timeline math with `moments`, chapter layout reserve, and `roots.steps` on
+narrative messages. Live verification calls the new `crew.steps` RPC on the
+T-2 developer and T-2 reviewer of the legacy session to confirm reasoning
+commentary is returned by the running host.

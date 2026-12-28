@@ -43,6 +43,8 @@ export interface MessageRecord {
   text?: string
   agent?: string
   model?: ModelRef
+  /** Reasoning/thinking summaries attached to the assistant message, in order. */
+  reasoning?: string[]
   tools?: Array<{ callID: string; name: string; input?: unknown; status?: string }>
 }
 
@@ -247,7 +249,7 @@ function timeOf(m: Obj): number | undefined {
   return typeof t?.created === "number" ? t.created : undefined
 }
 
-function toMessageRecord(m: unknown, index: number): MessageRecord | null {
+export function toMessageRecord(m: unknown, index: number): MessageRecord | null {
   if (!isObj(m)) return null
   const type = str(m.type) ?? ""
   const id = str(m.id) ?? `msg_${index}`
@@ -261,10 +263,13 @@ function toMessageRecord(m: unknown, index: number): MessageRecord | null {
     const content = Array.isArray(m.content) ? m.content : []
     let text = ""
     const tools: NonNullable<MessageRecord["tools"]> = []
+    const reasoning: string[] = []
     for (const part of content) {
       if (!isObj(part)) continue
       if (part.type === "text" && typeof part.text === "string") {
         text += part.text
+      } else if ((part.type === "reasoning" || part.type === "thinking") && typeof part.text === "string") {
+        if (part.text.trim().length > 0) reasoning.push(part.text)
       } else if (part.type === "tool" && typeof part.id === "string") {
         const state = isObj(part.state) ? part.state : null
         const tool: { callID: string; name: string; input?: unknown; status?: string } = {
@@ -278,6 +283,7 @@ function toMessageRecord(m: unknown, index: number): MessageRecord | null {
       }
     }
     const rec: MessageRecord = { id, role: "assistant", text }
+    if (reasoning.length > 0) rec.reasoning = reasoning
     if (tools.length > 0) rec.tools = tools
     const at = timeOf(m)
     if (at !== undefined) rec.at = at

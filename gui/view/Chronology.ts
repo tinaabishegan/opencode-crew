@@ -14,10 +14,10 @@ import {
 import { agentDoing, agentPercent, planSummary, roleDisplayName } from "../lib/plan.ts"
 import { agentBeadTimeline } from "../lib/beads.ts"
 import { BOUGH, roleColor, roleIcon, stateTitle, tooltipText } from "../theme.ts"
-import { renderBeadStrip } from "./Beads.ts"
+import { beadListHeight, renderBeadList } from "./Beads.ts"
 
-/** Extra row height reserved below the phase cards for the selected agent's bead summary. */
-const EXPANDED_BEAD_H = 96
+/** Fixed padding/header height added below the phase cards for the selected agent's bead strand. */
+const EXPANDED_BEAD_PAD_H = 46
 
 /**
  * Chronological Overview: the third dimension is time. Tasks are chapters in
@@ -451,39 +451,53 @@ function renderRow(
   const selectedTimeline = selectedAgent ? agentBeadTimeline(selectedAgent, snap, p.selectedSteps) : null
   const beadSummary =
     selectedAgent && selectedTimeline
-      ? ui.col({ key: `chrono-beads-${row.task.id}`, w: "full", gap: 3, pt: 8, shrink: false }, [
-          ui.row({ key: `chrono-beads-head-${row.task.id}`, w: "full", align: "center", gap: 6, shrink: false }, [
-            ui.text(`${roleDisplayName(selectedAgent.role)} · what it did`, {
-              key: "chrono-beads-label",
-              size: 9.5,
-              weight: "semibold",
-              color: roleColor(selectedAgent.role),
-              tracking: 0.4,
-              shrink: true,
+      ? ui.col(
+          {
+            key: `chrono-beads-${row.task.id}`,
+            w: "full",
+            gap: 2,
+            mt: 8,
+            px: 8,
+            pt: 8,
+            pb: 8,
+            shrink: false,
+            fill: "surface-1",
+            border: BOUGH.hairlineSoft,
+            borderWidth: 1,
+            radius: 8,
+          },
+          [
+            ui.row({ key: `chrono-beads-head-${row.task.id}`, w: "full", align: "center", gap: 6, shrink: false }, [
+              ui.text(`${roleDisplayName(selectedAgent.role)} · what it did`, {
+                key: "chrono-beads-label",
+                size: 9.5,
+                weight: "semibold",
+                color: roleColor(selectedAgent.role),
+                tracking: 0.4,
+                shrink: true,
+              }),
+              ui.spacer({ key: "chrono-beads-gap", grow: 1 }),
+              ...(selectedTimeline.summary
+                ? [
+                    ui.text(selectedTimeline.summary, {
+                      key: "chrono-beads-summary",
+                      size: 9,
+                      color: "text-weaker",
+                      mono: true,
+                      tabular: true,
+                      shrink: true,
+                      noWrap: true,
+                    }),
+                  ]
+                : []),
+            ]),
+            renderBeadList(view, {
+              timeline: selectedTimeline,
+              role: selectedAgent.role,
+              loading: p.selectedSteps === undefined,
             }),
-            ui.spacer({ key: "chrono-beads-gap", grow: 1 }),
-            ...(selectedTimeline.summary
-              ? [
-                  ui.text(selectedTimeline.summary, {
-                    key: "chrono-beads-summary",
-                    size: 9,
-                    color: "text-weaker",
-                    mono: true,
-                    tabular: true,
-                    shrink: true,
-                    noWrap: true,
-                  }),
-                ]
-              : []),
-          ]),
-          renderBeadStrip(view, {
-            timeline: selectedTimeline,
-            role: selectedAgent.role,
-            width: Math.max(240, lr.contentW - gapAfterGutter),
-            loading: p.selectedSteps === undefined,
-            maxBeads: 6,
-          }),
-        ])
+          ],
+        )
       : null
 
   const content = ui.col(
@@ -713,9 +727,12 @@ function renderHeader(view: View, snap: CrewSnapshot, rows: ChronoRow[], p: Chro
 export function renderChronology(view: View, p: ChronologyProps): UiNode {
   const allRows = taskChronologyRows(p.snap)
   const rows = allRows.filter((r) => rowMatches(r, p.filter, p.query))
-  const extras = rows.map((r) =>
-    r.phases.some((ph) => ph.agent?.sessionID === p.selectedId) ? EXPANDED_BEAD_H : 0,
-  )
+  const extras = rows.map((r) => {
+    const agent = r.phases.find((ph) => ph.agent?.sessionID === p.selectedId)?.agent
+    if (!agent) return 0
+    const timeline = agentBeadTimeline(agent, p.snap, p.selectedSteps)
+    return EXPANDED_BEAD_PAD_H + beadListHeight(timeline, p.selectedSteps === undefined)
+  })
   const layout = chronoLayout(p.width, rows.length, extras)
   const g = CHRONO_GEOMETRY
   const summary = planSummary(p.snap)

@@ -462,7 +462,6 @@ export function renderInspector(view: View, p: InspectorProps): UiNode {
             timeline: beadTimeline,
             role: a.role,
             loading: p.steps === undefined,
-            maxBeads: 5,
           }),
         ]),
         ui.row({ key: "insp-actions", align: "center", gap: 7, mt: 10, wrap: true }, [

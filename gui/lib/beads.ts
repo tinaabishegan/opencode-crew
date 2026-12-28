@@ -4,9 +4,9 @@ import { roleDisplayName, taskForAgent } from "./plan.ts"
 
 /**
  * Bead-string timeline for one agent: the clicked worker/reviewer/QA session
- * becomes a cord with a start bead, one bead per summarized step it took, and
- * an end bead. Every bead carries its clock time and offset from the start,
- * so the string doubles as a compact chronological summary.
+ * becomes a cord with a start bead, one bead per human-readable moment it
+ * described or performed, and an end bead. Every bead carries its clock time
+ * and offset from the start, so the string doubles as a chronological summary.
  */
 
 export type BeadKind = "start" | "end" | AgentStepKind
@@ -31,9 +31,9 @@ export interface BeadTimeline {
   end?: number
   durationMs: number
   duration: string
-  /** Real step beads excluding the start and end caps. */
+  /** Narrative moment beads excluding the start and end caps. */
   stepCount: number
-  /** Total underlying calls represented by the beads. */
+  /** Total underlying calls represented by the moments. */
   callCount: number
   summary: string
 }
@@ -118,7 +118,7 @@ export function agentBeadTimeline(
   const duration = formatDuration(durationMs)
   const summary =
     stepCount > 0
-      ? `${stepCount} step${stepCount === 1 ? "" : "s"} · ${duration}`
+      ? `${stepCount} moment${stepCount === 1 ? "" : "s"} · ${duration}`
       : durationMs > 0
         ? duration
         : ""

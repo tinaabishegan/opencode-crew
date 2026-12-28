@@ -371,7 +371,6 @@ export function renderDetailDrawer(view: View, p: DetailDrawerProps): UiNode {
       timeline: beads,
       role: agent.role,
       loading: p.steps === undefined,
-      maxBeads: 40,
     }),
   ])
 
