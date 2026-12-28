@@ -279,3 +279,32 @@ Covered by U8/U9/U5: `ctx.session.create({ agent: "crew-spike-role", location: {
 - `tsc` typecheck with the real `@opencode/plugin` declarations.
 - `ctx.storage` scope across location instances (only single-instance set/get in the standalone run). With the hub (R1) a single owning instance does all storage writes, so cross-instance storage is not expected to matter.
 - Behaviour of `ctx.session.interrupt` and `ctx.session.remove` (not exercised; API exists: `interrupt({ sessionID, resume: false })`).
+
+---
+
+## Nested-subagent probe (R10, 2026-12-28)
+
+**Question.** Can a custom `mode: "subagent"` agent spawn built-in subagents when its
+permission rules allow them, so a Crew developer/devops session can swarm
+`explore` and `general`?
+
+**Run.** A disposable project config defined `agents.swarm-probe` with
+`mode: "subagent"`, `permissions`: `* ask`, `subagent explore allow`,
+`read * allow` (then `subagent general allow` for the second run). Two private
+CLI sessions ran `opencode run --agent swarm-probe --auto` with a prompt to
+delegate to `explore` (reply `BANANA`) and `general` (reply `MANGO`).
+
+**Result.** Both passed:
+
+- `explore`: tool line `✓ Reply with BANANA  Explore Agent`, then the parent
+  replied `BANANA`.
+- `general`: tool line `✓ Reply with MANGO  General Agent`, parent waited for
+  the background job and replied `MANGO`.
+
+**Ruling R10.** Custom subagent-mode agents can spawn built-in subagents when
+the `subagent` permission allows those agent ids, with the V2 host default
+`experimental.subagent_depth: 2` (parent → child; the child cannot spawn
+further). Crew's developer and devops roles therefore get `subagent explore
+allow` and `subagent general allow` after the wildcard deny; researcher,
+reviewer and QA keep the deny. The probe used only a disposable temp project
+(`Temp/opencode/swarm-probe`), which was removed afterwards.

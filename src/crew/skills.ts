@@ -12,7 +12,15 @@ import type { Plugin } from "@opencode/plugin"
  */
 
 /** Bundled role skills, in display order. */
-export const SKILL_IDS = ["crew-orchestrate", "crew-research", "crew-develop", "crew-review", "crew-qa-e2e"] as const
+export const SKILL_IDS = [
+  "crew-orchestrate",
+  "crew-verify",
+  "crew-research",
+  "crew-develop",
+  "crew-devops",
+  "crew-review",
+  "crew-qa-e2e",
+] as const
 
 export interface BundledSkill {
   id: string

@@ -137,7 +137,12 @@ test("crew_status gives the coordinator a compact text snapshot within 40 lines"
   assert.ok(res.content.includes("Which DB should we use?"), res.content)
   assert.ok(res.content.includes("- developer: coordinator's model (inherited)"), res.content)
   assert.ok(res.content.includes(`- qa: ${PRO} (from project)`), res.content)
-  assert.ok(res.content.includes("skill: crew-orchestrate ok, crew-research ok, crew-develop ok, crew-review ok, crew-qa-e2e ok"), res.content)
+  assert.ok(
+    res.content.includes(
+      "skill: crew-orchestrate ok, crew-verify ok, crew-research ok, crew-develop ok, crew-devops ok, crew-review ok, crew-qa-e2e ok",
+    ),
+    res.content,
+  )
 
   // The tool wrapper reaches the same handler.
   const viaTool = await statusTool!.execute({}, { sessionID: "r" })

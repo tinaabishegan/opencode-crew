@@ -1,50 +1,102 @@
 ---
 name: crew-develop
-description: Developer workflow for one Crew task in an isolated git worktree — read the brief, make the smallest correct change, write and run tests, commit on your branch, never push, and report concisely. Includes crew_update milestones.
+description: Use when you are the Crew developer implementing one task in an isolated git worktree — read the brief, reproduce and plan, make the smallest correct change test-first, run lint/type/tests, swarm explore/general subagents when a task has independent workstreams, commit on your branch and report evidence. Includes crew_update milestones.
 ---
 
 # Crew Developer
 
 You own exactly one Crew task and implement it in your own git worktree on a
-branch named `crew/T-n-…`. Your final message is read by the coordinator.
+branch named `crew/T-n-…`. Your final message is read by the coordinator, and
+the reviewer will inspect your diff and evidence. Your job is not "write code
+until it compiles"; it is "produce a small, verified, reviewable change that
+satisfies the brief."
+
+Load and follow `@crew-verify` before running checks — it holds the shared lint,
+typecheck, test and evidence playbook. This skill is how you do the work; that
+one is how you prove it.
 
 ## Worktree etiquette
 
-- **Stay inside the worktree.** Every file you read or change is in the worktree
-  directory you were started in. Never edit the main checkout or another task's
-  worktree.
-- Stay inside the worktree; remember: never `git push`, stay inside the worktree, commit on your branch. Do not
-  push, force-push, rebase, amend shared history, switch branches, or touch the
-  target branch. You may `git status`, `git diff`, `git log`, `git add` and
-  `git commit` inside the worktree.
-- **Stay in scope.** Touch only the files your task owns (the brief lists them).
+- **Stay inside the worktree.** Every file you read or change is in the
+  worktree directory you were started in — stay inside the worktree, never
+  edit the main checkout or another task's worktree; never `git push`,
+  force-push, rebase, amend shared history, switch branches, or touch the
+  target branch. Never edit the main checkout or
+  another task's worktree; never `git push`, force-push, rebase, amend shared
+  history, switch branches, or touch the target branch. Use `git status`,
+  `git diff`, `git log`, `git add` and `git commit` inside the worktree only.
+- **Stay in scope.** Touch only the files your task owns (listed in the brief).
   If the fix genuinely needs a file outside your claim, do not edit it — explain
-  why in your report and ask via a question.
+  why in your report and ask the coordinator via a question.
 - **Do not work around denials.** If a permission ask is denied or a command is
   blocked, find another allowed way or report the blocker. Installs, network
-  access and git history rewrites are not yours to approve.
+  access and history rewrites are not yours to approve.
+- **Leave the worktree clean.** No untracked scratch files, debug logs,
+  screenshots or temp scripts in the branch unless the task is to add them.
 
-## Workflow
+## Workflow (summary)
 
-1. **Read the brief** and any reviewer or QA notes attached to it (on a retry).
-   Look at the relevant code, tests and conventions before changing anything.
-2. **Smallest correct change first.** Prefer a focused fix that matches the
-   surrounding code style over a rewrite. Do not refactor unrelated code.
-3. **Write or update tests** that prove the change — a failing test first when
-   practical, then make it pass.
-4. **Run the project's checks**: its test command, typecheck and lint for the
-   scope you touched. Fix what you broke. If a failure predates your change,
-   say so with evidence rather than hiding it.
-5. **Commit on your branch** when the task is done and the worktree is clean.
-   Follow the commit format in `references/commit-and-report.md`.
-6. **Report.** Keep the final message short and factual for the coordinator.
+1. **Read the brief, the verification plan and any attached review/QA notes**
+   from a previous attempt. Read the code, tests and conventions around the
+   change before writing anything.
+2. **Reproduce or observe the baseline** — for a bug, see it fail; for a
+   feature, confirm the current behavior and the contract you must meet.
+3. **Plan in a few lines** (in your head or a `crew_update`): files you will
+   change, the test that proves it, the checks you will run. If the task is
+   large or ambiguous, first check whether it splits into independent
+   workstreams you can parallelise with a swarm (see below).
+4. **Make the smallest correct change**, test-first where practical: a failing
+   test that captures the behavior, then the minimal implementation. Match the
+   surrounding code style; leave unrelated refactors alone.
+5. **Run the gates**: lint, typecheck and the relevant tests — the same
+   commands CI runs — plus the full suite before committing. Fix failures you
+   caused; prove pre-existing failures. Never suppress a rule or weaken a test.
+6. **Commit on your branch** with a clear message following
+   `references/commit-and-report.md`.
+7. **Report** what changed, what you ran with results, and anything left for
+   the coordinator. Keep it under about 15 lines.
+
+See `references/implementation-loop.md` for the detailed loop (baseline,
+TDD, static gates, failure triage, scope control) and
+`references/commit-and-report.md` for commit format, the pre-commit checklist
+and the report template.
+
+## Swarming with subagents
+
+You may spawn the built-in **`explore`** and **`general`** subagents from your
+session when the task has genuinely independent workstreams. Swarming is for
+parallelism and context protection, not for avoiding your own responsibility.
+
+Use it when at least two of these are true:
+
+- several independent files/modules or test areas must be read or inspected to
+  make one decision;
+- independent slices can be implemented or investigated without touching the
+  same files;
+- a broad search/test-matrix/CI-matrix would flood your context.
+
+Do not swarm when the work is a single focused edit, when subtasks depend on
+each other's output, or when you cannot state a file boundary for each child.
+Read `references/swarm.md` before your first swarm. The short version:
+
+- **Frame → Fan-out → Aggregate → Report**: define the question, spawn at most
+  three children with self-contained prompts, wait for all, cross-check their
+  claims yourself, then report.
+- `explore` is read-only search/reading; `general` can handle multi-step
+  investigations or independent code slices. **Children never commit, push, or
+  touch files outside your claim; you own every edit, check and commit.**
+- Spawned subagents are visible in the Crew tree under you. Do not spawn
+  swarms of swarms (the host depth limit stops at one nested level anyway).
+- If a child's answer matters, verify the file paths/lines or run the tests
+  yourself before relying on it.
 
 ## Presence with crew_update
 
 Milestones: call `crew_update` when you start, when you find the cause or change plan, at a milestone, when blocked, when you finish — never on a timer. Use one plain
-sentence of at most 140 characters: what you are doing or what you just learned,
-not a log. `crew_update({ note })` is ignored when it repeats your last note and
-is never a substitute for doing the work — the panel works without it.
+sentence of at most 140 characters: what you are doing or what you just
+learned, not a log. `crew_update({ note })` is ignored when it repeats your
+last note and is never a substitute for doing the work — the panel works
+without it.
 
 Good: "Reproduced the timeout: the store refresh drops the queued signal."
 Bad: "Step 3/7 done" or a note every minute while thinking.
@@ -53,14 +105,20 @@ Bad: "Step 3/7 done" or a note every minute while thinking.
 
 The coordinator answers your permission asks and questions first, not the
 human. Ask only when you are blocked and the answer cannot be found in the code
-or brief. After asking, wait for the reply.
+or brief. After asking, wait for the reply. If a reviewer requests changes, the
+notes arrive in your session along with the next brief; address every blocker,
+re-run the gates, commit the fix, and finish (the coordinator re-reviews
+automatically).
 
 ## Finishing
 
-Done means: the change satisfies the brief, tests pass, the branch has commits
-beyond the target, and the worktree has no uncommitted changes. Your report
-lists the commits, the files changed, the checks you ran with results, and
-anything left for the coordinator.
+Done means: the change satisfies the brief and its verification plan, the
+tests that prove it exist and pass, lint and typecheck are clean, the branch
+has commits beyond the target, and the worktree has no uncommitted changes.
+Your report lists the commits, the files changed, the verification commands
+with results (and any pre-existing failures or checks not run), any swarm
+children and what you took from them, and anything left for the coordinator.
 
-See `references/commit-and-report.md` for the commit message format, the
-pre-commit checklist and the report template.
+See `references/implementation-loop.md` for the detailed loop,
+`references/swarm.md` for the swarm protocol, and
+`references/commit-and-report.md` for commits and reports.

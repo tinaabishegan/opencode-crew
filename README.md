@@ -1,6 +1,6 @@
 # Crew — Mission Control for OpenCode
 
-Crew is an OpenCode V2 plugin that adds a **Crew** side panel and a gated multi-agent workflow on top of ordinary OpenCode sessions. The panel answers one question in about five seconds: which agents are working right now, what each one is doing, and who is blocked — and on whom. Under it sits a worktree-based workflow: a coordinator breaks a request into tasks, dispatches researcher/developer workers into their own git worktrees, runs a reviewer and a merge gate, then a two-part QA stage (plugin-run commands plus an independent QA agent with browser/E2E checks). Every role can use its own model and carries a bundled skill; failures and stalls are recoverable with `crew_retry` or stoppable with `crew_abandon`, never by starting over.
+Crew is an OpenCode V2 plugin that adds a **Crew** side panel and a gated multi-agent workflow on top of ordinary OpenCode sessions. The panel answers one question in about five seconds: which agents are working right now, what each one is doing, and who is blocked — and on whom. Under it sits a worktree-based workflow: a coordinator breaks a request into tasks, dispatches researchers, developers and DevOps workers (the two implementation roles work in their own git worktrees), runs a reviewer and a merge gate, then a QA stage (plugin-run commands plus an independent QA agent that re-checks lint/types/test integrity and exercises the changed flow). Every role can use its own model and loads a deep bundled skill playbook with on-demand references; implementation agents can swarm built-in `explore`/`general` subagents for parallel work. Failures and stalls are recoverable with `crew_retry` or stoppable with `crew_abandon`, never by starting over.
 
 One package, three parts in this folder:
 
@@ -16,7 +16,7 @@ Crew never records tokens, cost or usage — there are no such fields in the sna
 
 ## Install
 
-Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.0.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
+Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.1.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
 
 ```sh
 opencode plugin add 'github:tinaabishegan/opencode-crew#main'
@@ -38,7 +38,7 @@ Once the package is on npm, the equivalent install is `opencode plugin add openc
 
 - **From source while developing:** point the global `plugins` entry at the checkout (`"D:\\workbase\\plugin"` or `"D:/workbase/plugin"`), or close Desktop and launch a fresh instance with `opencode-desktop --plugin-dir D:\workbase\plugin` (and `--plugin-hot` to reload the GUI half in place on save). The app is single-instance — a second launch only focuses the existing window. The plugin needs no local `node_modules`; the host supplies `@opencode/plugin` and `@opencode/ui`, and TypeScript is executed directly.
 - **Per project:** nothing has to be installed per project. A project may add an optional `.opencode/crew.json` (see [Configuration](#configuration)).
-- **Roles:** Crew registers four hidden agents — `crew-researcher`, `crew-developer`, `crew-reviewer`, `crew-qa` — with `hidden: true`, `mode: "subagent"`, and explicit permission rules on those agents only. Normal sessions are never touched.
+- **Roles:** Crew registers five hidden agents — `crew-researcher`, `crew-developer`, `crew-devops`, `crew-reviewer`, `crew-qa` — with `hidden: true`, `mode: "subagent"`, and explicit permission rules on those agents only. Normal sessions are never touched.
 
 ## Quick start
 
@@ -67,6 +67,7 @@ Optional, project-local, read from the coordinator's directory at each tool call
   "roles": {
     "researcher": { "agent": "crew-researcher", "model": null, "instructions": "" },
     "developer": { "agent": "crew-developer", "model": null, "maxParallel": 4 },
+    "devops": { "agent": "crew-devops", "model": null, "maxParallel": 2 },
     "reviewer": { "agent": "crew-reviewer", "model": null, "maxRounds": 2 },
     "qa": { "agent": "crew-qa", "model": null, "commands": [], "browser": true }
   },
@@ -83,7 +84,10 @@ Optional, project-local, read from the coordinator's directory at each tool call
 | `roles.researcher.instructions` | `""` | Extra project instructions appended to the researcher's role prompt. |
 | `roles.developer.agent` | `"crew-developer"` | Agent id used for developer sessions. |
 | `roles.developer.model` | `null` | Model for developers. |
-| `roles.developer.maxParallel` | `4` | Maximum healthy active developer tasks at once (integer ≥ 1). Researchers do not count. |
+| `roles.developer.maxParallel` | `4` | Maximum healthy active developer tasks at once (integer ≥ 1). DevOps tasks and researchers do not count. |
+| `roles.devops.agent` | `"crew-devops"` | Agent id used for DevOps sessions (CI/CD, containers, infrastructure, release/observability config). |
+| `roles.devops.model` | `null` | Model for DevOps workers; falls back like every role. |
+| `roles.devops.maxParallel` | `2` | Maximum healthy active DevOps tasks at once (integer ≥ 1). Developers do not count; file claims collide across both worktree roles. |
 | `roles.reviewer.agent` | `"crew-reviewer"` | Agent id used for reviewer sessions. |
 | `roles.reviewer.model` | `null` | Model for reviewers. |
 | `roles.reviewer.maxRounds` | `2` | Failed review rounds allowed before the task fails (integer ≥ 1). |
@@ -101,21 +105,27 @@ Optional, project-local, read from the coordinator's directory at each tool call
 
 ## Choosing models in chat and in the panel
 
-- **In chat:** `crew_model({ role: "all", model: "providerID/modelID" })` sets a session-scoped override for every role; pass a single role (`researcher`, `developer`, `reviewer`, `qa`) to target one; use `"inherit"` to clear an override. Calling `crew_model` with no arguments prints the effective model per role and where it comes from. Overrides persist with the root's crew state and apply from the next dispatch.
+- **In chat:** `crew_model({ role: "all", model: "providerID/modelID" })` sets a session-scoped override for every role; pass a single role (`researcher`, `developer`, `devops`, `reviewer`, `qa`) to target one; use `"inherit"` to clear an override. Calling `crew_model` with no arguments prints the effective model per role and where it comes from. Overrides persist with the root's crew state and apply from the next dispatch.
 - **In config:** set `model` and/or `roles.<role>.model` in `.opencode/crew.json` (no chat step needed).
 - **In the panel:** the Models popover in the panel header edits the same session-scoped overrides, with the catalog list and the effective source per role. The drawer shows the model each worker/reviewer/QA session runs on.
 
 ## Bundled skills
 
-Each role loads its skill by id (`@crew-*` in its system prompt and task brief) and its permissions allow `skill crew-*`. At setup the server reads `skills/<id>/SKILL.md`, strips frontmatter and registers the content with `ctx.skill.transform`; the on-disk files stay in place so agents can read `references/` and you can edit them. A missing or rejected file is logged as a warning, the role prompt still carries its core rules, and the smoke check in `crew_status` reports `<id> missing`.
+Each role loads its skill by id (`@crew-*` in its system prompt and task brief) and its permissions allow `skill crew-*`. At setup the server reads `skills/<id>/SKILL.md`, strips frontmatter and registers the content with `ctx.skill.transform`; the on-disk files stay in place so agents can read `references/` (deep material is loaded on demand to protect the context window) and you can edit them. A missing or rejected file is logged as a warning, the role prompt still carries its core rules, and the smoke check in `crew_status` reports `<id> missing`.
 
-| Skill | Used by | Covers |
+Seven bundled skills ship in `skills/`. The entry `SKILL.md` is a focused playbook; each `references/*.md` is the detailed companion:
+
+| Skill | Used by | Covers (references) |
 |---|---|---|
-| `crew-orchestrate` | Coordinator | The `/ship` loop: plan, split non-overlapping tasks, dispatch, gates, escalation ladder, reporting |
-| `crew-research` | `crew-researcher` | Read-only investigation, citations, confidence, returning findings (no worktree) |
-| `crew-develop` | `crew-developer` | Working inside the task worktree: scope, tests, commit on the branch, reporting (`references/commit-and-report.md`) |
-| `crew-review` | `crew-reviewer` | Reviewing the diff against the brief: correctness, security, tests, scope; pass/fail verdict (`references/review-checklist.md`) |
-| `crew-qa-e2e` | `crew-qa` | Two-layer QA: plugin-run command results, then end-to-end checks, evidence paths, never weaken tests (`references/playwright-patterns.md`, `references/browser-checklist.md`) |
+| `crew-orchestrate` | Coordinator | The `/ship` loop: plan, split non-overlapping tasks, role choice (developer / devops / researcher), verification plans in briefs, gates, swarm decisions, build-the-lever, escalation ladder, reporting (`brief-template.md`, `escalation-and-retries.md`) |
+| `crew-verify` | Shared by developer, devops, reviewer, QA | The verification pyramid: discover the repo's real gates, lint rules and anti-suppression policy, type checks, test authoring/integrity, evidence reports (`static-checks.md`, `test-authoring.md`, `verification-report.md`) |
+| `crew-research` | `crew-researcher` | Read-only investigation: search strategy, reference following, git archaeology, docs verification, citations, confidence, open questions (`research-playbook.md`) |
+| `crew-develop` | `crew-developer` | Worktree etiquette, implementation loop (baseline → TDD → static gates → commit), swarm protocol, reporting (`implementation-loop.md`, `swarm.md`, `commit-and-report.md`) |
+| `crew-devops` | `crew-devops` | CI/CD workflows, Docker/Compose, Kubernetes/Helm, Terraform/OpenTofu, scripts and observability; safety matrix (local validate, remote/deploy ask, push deny); secrets and pipeline security; swarm for pipeline research (`cicd-playbook.md`, `containers-infra.md`, `pipeline-security.md`) |
+| `crew-review` | `crew-reviewer` | Layered review: brief/scope, correctness, security, performance, test integrity, static/CI impact, CI/pipeline review lens, severity and verdict notes (`review-checklist.md`, `verification-review.md`) |
+| `crew-qa-e2e` | `crew-qa` | Three layers: plugin-run commands → independent lint/type/test-integrity audit → Playwright/browser E2E; evidence paths; never weaken tests; never test production (`static-and-test-verification.md`, `playwright-patterns.md`, `browser-checklist.md`) |
+
+A skill's `description` says only when to use it, heavy detail lives in `references/`, and `test/crew/skills.test.ts` enforces frontmatter, linked references, size floors and no duplicated sentences. Baseline and post-write scenario probes are recorded in `docs/skills-evals/`.
 
 ## Tools
 
@@ -123,16 +133,16 @@ All tools live in the `crew` namespace (`crew_<name>`). They are registered with
 
 | Tool | Who calls it | What it does |
 |---|---|---|
-| `crew_dispatch` | coordinator | Start a task: developer gets a fresh worktree + branch from the merge target, a `crew-developer` session in it and the task brief; researcher runs read-only in the root checkout. Refuses beyond `maxParallel` active developers and when `files` overlaps another active task. Returns `{ taskID, sessionID, branch?, model }` immediately. |
+| `crew_dispatch` | coordinator | Start a task: a developer gets a fresh worktree + branch from the merge target, a `crew-developer` session and the task brief; a devops worker gets the same worktree/session flow with `crew-devops` for CI/CD, container, infrastructure and release-engineering changes (reviewed and QA-gated like a developer); a researcher runs read-only in the root checkout with `crew-researcher`. Refuses beyond `roles.developer.maxParallel` active developers or `roles.devops.maxParallel` active devops tasks, and when `files` overlaps another active worktree task (either role). Returns `{ taskID, sessionID, branch?, model }` immediately. |
 | `crew_status` | coordinator | Compact text snapshot (≤ 40 lines): tasks with stage, health, worker state, review, merge and QA; active agents; worker asks waiting on the coordinator; Needs you count; effective models; skill smoke check. Optional `taskID` narrows to one task. Read-only. |
-| `crew_review` | coordinator | Start a review for a `building` developer task whose work is committed. If the worktree is dirty or has no commits beyond the target, asks the worker to commit and returns `waiting_for_worker` (the review then starts automatically). Otherwise creates the reviewer session in the worktree and returns `{ status: "reviewing", reviewID }`. |
+| `crew_review` | coordinator | Start a review for a `building` worktree task (developer or devops) whose work is committed. If the worktree is dirty or has no commits beyond the target, asks the worker to commit and returns `waiting_for_worker` (the review then starts automatically). Otherwise creates the reviewer session in the worktree and returns `{ status: "reviewing", reviewID }`. |
 | `crew_verdict` | reviewer, QA | Record `pass` or `fail` with notes (and `checks` evidence paths from QA). Accepted only from that task's current reviewer/QA session; first call wins; missing verdict on session end = fail. |
 | `crew_merge` | coordinator | Gate: only `review_passed`, clean task worktree, clean main checkout on the target. Merges (or squashes), removes the worktree (branch kept), records the commit, moves to `qa_running`, runs `roles.qa.commands`, then starts the QA agent. A conflict aborts the merge, fails the task with the conflicted files and wakes the coordinator. |
 | `crew_retry` | coordinator | The only way out of `failed` or `stalled`: starts attempt n+1 in a fresh worktree/branch and worker session; the new brief is the original brief plus the failure detail and your optional `notes`. Prior failure is kept in `attempts`; review/merge/QA records reset. Done and abandoned are terminal. Also a drawer button (with confirmation). |
 | `crew_abandon` | coordinator | Terminal stop for any non-terminal task: interrupts its worker/reviewer/QA sessions, removes its worktree (branch kept), appends a gate feed entry. Done/already-abandoned are refused. Also a drawer button (destructive confirmation). |
 | `crew_decide` | coordinator | Answer a worker's pending ask: permission `allow`/`deny` (forwards to the host permission reply) or question `answer` (replies to the worker's form). Refuses if the ask is no longer pending or was escalated. |
 | `crew_escalate` | coordinator | Bring a real decision to the human: creates a Needs you item (with optional choice `options`) and blocks the tool call until answered in the panel; optional `requestID` also settles the worker's permission request. |
-| `crew_model` | coordinator | Show effective models per role and source, or set a session-scoped override (`role` + `model`, or `"inherit"`). |
+| `crew_model` | coordinator | Show effective models per role (`researcher`, `developer`, `devops`, `reviewer`, `qa`) and source, or set a session-scoped override (`role` + `model`, or `"inherit"`). |
 | `crew_update` | any crew session | Set the agent's presence headline (one plain sentence, ≤ 140 chars) and add a Feed `update`. Identical repeats are ignored. Milestone use only — never required for the panel to work. |
 
 ## Escalation ladder
@@ -144,14 +154,16 @@ Worker needs go to the **coordinator first**; only human decisions reach **Needs
 3. When only the human can decide, the coordinator calls `crew_escalate({ title, detail, options?, requestID?, formID? })`. This creates a Needs you item and blocks until the human answers in the panel (choice buttons, or a mirrored form on the coordinator's session; with `requestID` it also settles the worker's permission). The answer returns to the coordinator.
 4. **Needs you** is strictly human-facing: escalations, the coordinator's own permission/question blockers, and config errors. Worker asks never enter it directly.
 
-Role permissions follow worktree-scoped trust: developer sessions are created with a session-scoped `edit` allow only under their task worktree (`<worktree>/**`), plus allow-listed read/test/git rules and a `git push` deny; researchers can read/search/fetch and cannot edit; reviewers read, run tests and call `crew_verdict`; QA reads, runs tests/Playwright/dev servers and calls `crew_verdict` (browser allow only when `roles.qa.browser` is true). Anything else raises a permission ask that routes to the coordinator.
+Role permissions follow worktree-scoped trust: developer and devops sessions are created with a session-scoped `edit` allow only under their task worktree (`<worktree>/**`, with escape-path denies), allow-listed read/test/git rules and a `git push` deny. DevOps additionally gets local CI/infrastructure validation commands (`docker build`, `docker compose config`/`build`, `actionlint`, `shellcheck`, `hadolint`, `yamllint`, `terraform fmt -check`/`validate`, `tofu validate`, `helm lint`/`template`, `kubectl ... --dry-run=client`, and read-only `gh run/pr/workflow/release/issue view|list`); deploy/apply/remote/install commands stay `ask` and go through the coordinator, never auto-allowed. Researchers can read/search/fetch and cannot edit; reviewers read, run tests and call `crew_verdict`; QA reads, runs tests/Playwright/dev servers and calls `crew_verdict` (browser allow only when `roles.qa.browser` is true). Anything else raises a permission ask that routes to the coordinator.
+
+**Swarming:** developer and devops agents may spawn only the built-in `explore` and `general` subagents (`subagent` rules: wildcard deny, then allows for `explore` and `general`; the host default `experimental.subagent_depth: 2` allows one nested level and stops there). Researchers, reviewers and QA keep `subagent * deny`. `crew-develop/references/swarm.md` defines the protocol: Frame → Fan-out (≤ 3 children) → Aggregate → Report; children never commit, push, deploy, read outside the worktree or edit outside the parent's file claim; the parent verifies every claim and owns all edits, gates and commits. Spawned children show in the Crew tree as native `@explore`/`@general` subagents under the worker.
 
 ## Failure, retry and recovery
 
 - **Stages:** `building → reviewing → review_passed → qa_running → done`, with `failed` and `abandoned` as terminal/failure outcomes and `merging` reserved while a merge runs. `done` and `abandoned` are terminal; `crew_retry` is the only way out of `failed` or a stalled active task.
 - **What fails a task automatically:** worker failure or interruption, reviewer ending without a verdict, `maxRounds` failed reviews, merge conflict, a non-zero `roles.qa.commands` exit (fails fast, no QA session; the coordinator wake carries the output tail), QA agent `fail`, or QA ending without a verdict. Every failure is shown on the pipeline strip and in the Feed and wakes the coordinator — it appears in Needs you only if the coordinator escalates it.
 - **`crew_retry` / `crew_abandon`:** both are tools for the coordinator and buttons in the task drawer (Retry asks for confirmation; Abandon confirms destructively; buttons show busy labels while the RPC is in flight and ignore repeats).
-- **Restart and reconcile:** crew state persists per root in host storage. The first hydration in a process reconciles every healthy active task: `building` needs its worker session (developer or researcher), `reviewing` its reviewer session, `qa_running` its QA session, and any task that still owns a worktree (`building`, `reviewing`, `review_passed`) must have a directory where `git rev-parse --is-inside-work-tree` succeeds. Missing pieces mark the task **stalled** with a reason (the stage is kept), persist the state, and send the coordinator **one** coalesced wake listing every newly stalled task. Already-stalled, failed, done and abandoned tasks are left alone; reconcile never creates worktrees or sessions, never interrupts and never deletes anything. Hydration also rebuilds the tree, pending asks and Needs you (open permissions and forms) from live host records, so a restart re-attaches a worker whose session still exists and keeps pending escalations visible. (A blocked `crew_escalate` tool call that was in flight across a process restart cannot be resumed; the escalation item remains in Needs you and can be dismissed.)
+- **Restart and reconcile:** crew state persists per root in host storage. The first hydration in a process reconciles every healthy active task: `building` needs its worker session (developer, devops or researcher), `reviewing` its reviewer session, `qa_running` its QA session, and any task that still owns a worktree (`building`, `reviewing`, `review_passed`) must have a directory where `git rev-parse --is-inside-work-tree` succeeds. Missing pieces mark the task **stalled** with a reason (the stage is kept), persist the state, and send the coordinator **one** coalesced wake listing every newly stalled task. Already-stalled, failed, done and abandoned tasks are left alone; reconcile never creates worktrees or sessions, never interrupts and never deletes anything. Hydration also rebuilds the tree, pending asks and Needs you (open permissions and forms) from live host records, so a restart re-attaches a worker whose session still exists and keeps pending escalations visible. (A blocked `crew_escalate` tool call that was in flight across a process restart cannot be resumed; the escalation item remains in Needs you and can be dismissed.)
 - **Idempotency:** the observer drops replayed event ids (per-root 500-id LRU), so a redelivered event changes nothing. A second `crew_merge` returns the current state instead of merging twice; a second verdict is refused; a second `crew_abandon` is refused; a late form/permission reply after settlement is ignored.
 - **Storage failures:** if a state write fails, the in-memory state is kept, the snapshot carries `persistError`, the coordinator sees a `State not saved` notice in `crew_status`, and the panel shows a warning banner. The observer retries the full persist with exponential backoff (a few attempts) and every later transition persists the full state; the next success clears the banner. A failed write never corrupts the previous stored record.
 - **Duplicate or lost worktrees:** worktree removal is best-effort (Windows can refuse with `Permission denied`); a leftover task directory or branch does not block correctness. `crew_retry` ignores a failed `git branch -D` and creates the branch fresh. Clean leftovers manually with `git worktree prune` and `git branch -D <branch>` when convenient.
@@ -179,7 +191,7 @@ npm run typecheck # tsc --noEmit for src/ and gui/
 - Server logic lives behind the narrow `CrewDeps` seam (`src/crew/deps.ts`, adapted from `ctx` in `src/index.ts`) with pure reducers (`state.ts`, `tasks.ts`, `describe.ts`, `config.ts`, `models.ts`) so everything is testable with Node's built-in test runner and `test/fakes/deps.ts`.
 - The GUI's pure selectors, store and layout logic live in `gui/lib/` and are unit-tested under `test/gui/` without importing `@opencode/plugin` or `@opencode/ui`.
 - TypeScript must stay erasable (no `enum`, `namespace`, parameter properties); relative imports use explicit `.ts` extensions.
-- Design and plan: `docs/superpowers/specs/2026-12-27-crew-design.md`, `docs/superpowers/plans/2026-12-27-crew.md`, spike findings in `docs/spike-findings.md`, acceptance record in `docs/acceptance.md`.
+- Design and plan: `docs/superpowers/specs/2026-12-27-crew-design.md`, `docs/superpowers/plans/2026-12-27-crew.md`, the 1.1.0 deep-skills/DevOps/swarm spec and plan under `docs/superpowers/{specs,plans}/2026-12-28-*`, skill eval records under `docs/skills-evals/`, spike findings in `docs/spike-findings.md` (R10 nested subagents), acceptance record in `docs/acceptance.md`.
 
 ### Publishing a release
 
