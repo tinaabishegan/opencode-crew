@@ -745,3 +745,25 @@ persisted snapshot is historical); those visuals were checked with the synthetic
 above and by unit tests, not by a new live `/ship` run. The panel geometry at widths narrower
 than the 1038 px pane was not exercised live (covered by layout tests: 308 pt rail ≥ 860,
 proportional rail below; tree 652 at the 960 spec; short panes compress then scroll).
+
+### 2026-12-28: Release 1.0.0 and GitHub install
+
+Crew is packaged as `opencode-crew@1.0.0` (`package.json` and `gui/plugin.toml`), with MIT
+`LICENSE`, repository/homepage/bugs metadata and `@opencode/plugin: ^2.6.7`. The README install
+section now documents the package install, and a `Publishing a release` section records the npm
+steps. `npm test` + `npm run typecheck` pass (270 tests, 0 failures); `npm pack --dry-run`
+lists 50 files (144 kB tarball: `src/`, `skills/`, `gui/`, LICENSE, README).
+
+The source is public at `https://github.com/tinaabishegan/opencode-crew` (commit `4a41d27`,
+`main`). The npm registry password/login was not available in this pass, so the package was not
+published to npm (the name `opencode-crew` is unclaimed there). Instead the global
+`~/.config/opencode/opencode.json` entry was switched from the local checkout path to
+`github:tinaabishegan/opencode-crew#main` via `opencode plugin add`.
+
+**Verified live.** `opencode plugin list` shows one `crew` entry, source
+`github:tinaabishegan/opencode-crew#main` at `4a41d27` (no local duplicate). The running host
+service reports `crew` active from package target `github:tinaabishegan/opencode-crew#main`,
+version `4a41d27`, with `server`, `rpc` and `gui` features, and `/api/plugin/gui?id=crew`
+resolves its GUI manifest to the npm cache copy (`...\node_modules\opencode-crew\gui\plugin.toml`,
+version `1.0.0`). The real Desktop window reloaded the Bough panel from that package copy with
+no consent dialog left open: Overview header, rail and tree rendered with the coordinator node.

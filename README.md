@@ -16,23 +16,25 @@ Crew never records tokens, cost or usage — there are no such fields in the sna
 
 ## Install
 
-Crew is published on npm as **`opencode-crew`** (the OpenCode plugin store is npm). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
+Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.0.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
 
 ```sh
-opencode plugin add opencode-crew@latest
+opencode plugin add 'github:tinaabishegan/opencode-crew#main'
 ```
 
-That adds `"opencode-crew@latest"` to the `plugins` array in `~/.config/opencode/opencode.json` and installs it. You can also edit the config yourself:
+That adds `"github:tinaabishegan/opencode-crew#main"` to the `plugins` array in `~/.config/opencode/opencode.json` and installs it. You can also edit the config yourself:
 
 ```json
 {
   "plugins": [
-    "opencode-crew@latest"
+    "github:tinaabishegan/opencode-crew#main"
   ]
 }
 ```
 
-`@latest` lets OpenCode install newer releases on startup and every 24 hours; use a bare `opencode-crew` or an exact version such as `opencode-crew@1.0.0` to stay pinned. Confirm the loaded plugin with `opencode plugin list` (it should show `crew` with the package name rather than `local`) and restart OpenCode Desktop after the first install (the plugin runs in the background `opencode-cli serve --service` process; restarting only the window does not reload edited plugin files).
+`#main` follows the branch: OpenCode installs new commits on startup and every 24 hours (a bare `github:tinaabishegan/opencode-crew` stays on the commit it installed). Confirm the loaded plugin with `opencode plugin list` (it should show `crew` with the package source rather than `local`); OpenCode reloads the package from cache and the Desktop panel comes back automatically.
+
+Once the package is on npm, the equivalent install is `opencode plugin add opencode-crew@latest` (or `"opencode-crew@latest"` in `opencode.json`).
 
 - **From source while developing:** point the global `plugins` entry at the checkout (`"D:\\workbase\\plugin"` or `"D:/workbase/plugin"`), or close Desktop and launch a fresh instance with `opencode-desktop --plugin-dir D:\workbase\plugin` (and `--plugin-hot` to reload the GUI half in place on save). The app is single-instance — a second launch only focuses the existing window. The plugin needs no local `node_modules`; the host supplies `@opencode/plugin` and `@opencode/ui`, and TypeScript is executed directly.
 - **Per project:** nothing has to be installed per project. A project may add an optional `.opencode/crew.json` (see [Configuration](#configuration)).
@@ -178,6 +180,18 @@ npm run typecheck # tsc --noEmit for src/ and gui/
 - The GUI's pure selectors, store and layout logic live in `gui/lib/` and are unit-tested under `test/gui/` without importing `@opencode/plugin` or `@opencode/ui`.
 - TypeScript must stay erasable (no `enum`, `namespace`, parameter properties); relative imports use explicit `.ts` extensions.
 - Design and plan: `docs/superpowers/specs/2026-12-27-crew-design.md`, `docs/superpowers/plans/2026-12-27-crew.md`, spike findings in `docs/spike-findings.md`, acceptance record in `docs/acceptance.md`.
+
+### Publishing a release
+
+The package is **`opencode-crew`** (`package.json` and `gui/plugin.toml` carry the same version). To cut a release:
+
+```sh
+npm test && npm run typecheck
+npm pack --dry-run          # verify src/, skills/, gui/, README, LICENSE are included
+npm publish --access public # needs an npm login with publish rights to opencode-crew
+```
+
+Pushing to `github.com/tinaabishegan/opencode-crew` (`main`) publishes immediately to GitHub installs (`opencode plugin add 'github:tinaabishegan/opencode-crew#main'`); the npm release is only needed once npm credentials are available.
 
 ## Deviations from the design spec (forced by the live host)
 
