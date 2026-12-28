@@ -78,6 +78,7 @@ function snap(agents: AgentNode[], tasks: CrewTask[] = []): CrewSnapshot {
     models: {
       researcher: { model: null, source: "coordinator" },
       developer: { model: null, source: "coordinator" },
+      devops: { model: null, source: "coordinator" },
       reviewer: { model: null, source: "coordinator" },
       qa: { model: null, source: "coordinator" },
     },

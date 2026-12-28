@@ -373,7 +373,7 @@ export function stateLabel(state: AgentState, waitingOn?: "coordinator" | "user"
 // Models popover
 // ---------------------------------------------------------------------------
 
-export const MODEL_ROLES: Array<"researcher" | "developer" | "reviewer" | "qa"> = ["researcher", "developer", "reviewer", "qa"]
+export const MODEL_ROLES: Array<"researcher" | "developer" | "devops" | "reviewer" | "qa"> = ["researcher", "developer", "devops", "reviewer", "qa"]
 /** Select value meaning "no session override". */
 export const MODEL_INHERIT = "__inherit__"
 

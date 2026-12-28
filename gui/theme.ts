@@ -1,5 +1,6 @@
 import type { AgentState, ModelRef, Role as CrewRole, WaitingOn } from "./lib/types.ts"
 import type { FeedToast } from "./lib/feed.ts"
+import { ROLE_COLORS, ROLE_ICONS, ROLE_LABELS } from "./lib/roles.ts"
 import { stateLabel } from "./lib/selectors.ts"
 
 /**
@@ -8,21 +9,7 @@ import { stateLabel } from "./lib/selectors.ts"
  */
 
 export function roleColor(role: CrewRole): Color {
-  switch (role) {
-    case "coordinator":
-      return "accent"
-    case "researcher":
-      return "status-info"
-    case "developer":
-      return "avatar-purple"
-    case "reviewer":
-      return "status-warning"
-    case "qa":
-      return "status-success"
-    case "subagent":
-    default:
-      return "text-weak"
-  }
+  return ROLE_COLORS[role] ?? "text-weak"
 }
 
 /** Status glyph: ● working, ◐ waiting/blocked-on-coordinator, ⚠ needs you, ✓ done, ✕ failed, ○ idle. */
@@ -64,21 +51,7 @@ export function stateColor(state: AgentState, waitingOn?: WaitingOn): Color {
 }
 
 export function roleLabel(role: CrewRole): string {
-  switch (role) {
-    case "coordinator":
-      return "coordinator"
-    case "researcher":
-      return "researcher"
-    case "developer":
-      return "developer"
-    case "reviewer":
-      return "reviewer"
-    case "qa":
-      return "QA"
-    case "subagent":
-    default:
-      return "subagent"
-  }
+  return ROLE_LABELS[role] ?? "subagent"
 }
 
 /** Short model label: just the model id, or "inherited" when unset. */
@@ -153,21 +126,7 @@ export const BOUGH = {
 
 /** Role icon shown in a Bough bead: roles are read as glyphs, never text tags. */
 export function roleIcon(role: CrewRole): IconName {
-  switch (role) {
-    case "coordinator":
-      return "outline-worktree"
-    case "researcher":
-      return "magnifying-glass"
-    case "developer":
-      return "code"
-    case "reviewer":
-      return "eye"
-    case "qa":
-      return "shield"
-    case "subagent":
-    default:
-      return "branch"
-  }
+  return ROLE_ICONS[role] ?? "branch"
 }
 
 /** Capitalised state wording for the hub subline and inspector meta ("Thinking", "Needs you"). */

@@ -7,7 +7,7 @@
  * typechecked and unit-tested with plain Node.
  */
 
-export type Role = "coordinator" | "researcher" | "developer" | "reviewer" | "qa" | "subagent"
+export type Role = "coordinator" | "researcher" | "developer" | "devops" | "reviewer" | "qa" | "subagent"
 
 export type AgentState = "idle" | "thinking" | "tool" | "blocked" | "waiting" | "done" | "failed"
 
@@ -73,7 +73,7 @@ export interface CrewTask {
   title: string
   brief: string
   files: string[]
-  role?: "developer" | "researcher"
+  role?: "developer" | "devops" | "researcher"
   stage: TaskStage
   health: "ok" | "stalled"
   stalledReason?: string
@@ -161,7 +161,7 @@ export interface RoleModel {
   source: RoleModelSource
 }
 
-export type ModelRoleKey = "researcher" | "developer" | "reviewer" | "qa"
+export type ModelRoleKey = "researcher" | "developer" | "devops" | "reviewer" | "qa"
 
 export interface CrewSnapshot {
   rootID: string

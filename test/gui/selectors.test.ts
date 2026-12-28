@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
   MODEL_INHERIT,
+  MODEL_ROLES,
   buildTree,
   cycleNeedSession,
   filterAgents,
@@ -68,6 +69,7 @@ function snap(over: Partial<CrewSnapshot> = {}): CrewSnapshot {
     models: {
       researcher: { model: null, source: "coordinator" },
       developer: { model: null, source: "coordinator" },
+      devops: { model: null, source: "coordinator" },
       reviewer: { model: null, source: "coordinator" },
       qa: { model: null, source: "coordinator" },
     },
@@ -325,6 +327,10 @@ test("pipelineColumns: stalled shows ⚠, failed shows ✕ on the stage it faile
   )
   assert.equal(noWorker.build[0].clickable, false)
   assert.equal("workerSessionID" in noWorker.build[0], false)
+})
+
+test("MODEL_ROLES lists every role in display order including devops", () => {
+  assert.deepEqual(MODEL_ROLES, ["researcher", "developer", "devops", "reviewer", "qa"])
 })
 
 test("model helpers label effective models, sources, select options and the set_model payload", () => {
