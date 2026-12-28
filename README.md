@@ -16,19 +16,25 @@ Crew never records tokens, cost or usage — there are no such fields in the sna
 
 ## Install
 
-Crew is installed **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it. Add the plugin path (or package name, once published) to the `plugins` array in `~/.config/opencode/opencode.json`:
+Crew is published on npm as **`opencode-crew`** (the OpenCode plugin store is npm). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
+
+```sh
+opencode plugin add opencode-crew@latest
+```
+
+That adds `"opencode-crew@latest"` to the `plugins` array in `~/.config/opencode/opencode.json` and installs it. You can also edit the config yourself:
 
 ```json
 {
   "plugins": [
-    "D:/workbase/plugin"
+    "opencode-crew@latest"
   ]
 }
 ```
 
-Restart OpenCode Desktop after editing the config (the plugin runs in the background `opencode-cli serve --service` process; restarting only the window does not reload edited plugin files).
+`@latest` lets OpenCode install newer releases on startup and every 24 hours; use a bare `opencode-crew` or an exact version such as `opencode-crew@1.0.0` to stay pinned. Confirm the loaded plugin with `opencode plugin list` (it should show `crew` with the package name rather than `local`) and restart OpenCode Desktop after the first install (the plugin runs in the background `opencode-cli serve --service` process; restarting only the window does not reload edited plugin files).
 
-- **From source while developing:** close Desktop and launch a fresh instance with `opencode-desktop --plugin-dir D:\workbase\plugin` (and `--plugin-hot` to reload the GUI half in place on save). The app is single-instance — a second launch only focuses the existing window. The plugin needs no local `node_modules`; the host supplies `@opencode/plugin` and `@opencode/ui`, and TypeScript is executed directly.
+- **From source while developing:** point the global `plugins` entry at the checkout (`"D:\\workbase\\plugin"` or `"D:/workbase/plugin"`), or close Desktop and launch a fresh instance with `opencode-desktop --plugin-dir D:\workbase\plugin` (and `--plugin-hot` to reload the GUI half in place on save). The app is single-instance — a second launch only focuses the existing window. The plugin needs no local `node_modules`; the host supplies `@opencode/plugin` and `@opencode/ui`, and TypeScript is executed directly.
 - **Per project:** nothing has to be installed per project. A project may add an optional `.opencode/crew.json` (see [Configuration](#configuration)).
 - **Roles:** Crew registers four hidden agents — `crew-researcher`, `crew-developer`, `crew-reviewer`, `crew-qa` — with `hidden: true`, `mode: "subagent"`, and explicit permission rules on those agents only. Normal sessions are never touched.
 

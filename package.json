@@ -1,7 +1,16 @@
 {
   "name": "opencode-crew",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Crew: Mission Control for multi-agent work in OpenCode — live agent tree, escalation ladder, gated worktree workflow with review, merge and QA.",
+  "author": "tinaabishegan",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tinaabishegan/opencode-crew.git"
+  },
+  "homepage": "https://github.com/tinaabishegan/opencode-crew#readme",
+  "bugs": {
+    "url": "https://github.com/tinaabishegan/opencode-crew/issues"
+  },
   "keywords": [
     "opencode",
     "opencode-plugin",
@@ -31,7 +40,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p gui/tsconfig.json"
   },
   "dependencies": {
-    "@opencode/plugin": "2.6.7"
+    "@opencode/plugin": "^2.6.7"
   },
   "devDependencies": {
     "@types/node": "^24",
