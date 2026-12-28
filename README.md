@@ -16,7 +16,7 @@ Crew never records tokens, cost or usage — there are no such fields in the sna
 
 ## Install
 
-Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.1.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
+Crew is distributed from GitHub (`github:tinaabishegan/opencode-crew`, package version `1.2.0`; the npm package name `opencode-crew` is reserved for the npm registry release). Install it **globally**, so every project and the default (home) location share one hub and the Desktop RPC reaches it:
 
 ```sh
 opencode plugin add 'github:tinaabishegan/opencode-crew#main'
@@ -38,16 +38,17 @@ Once the package is on npm, the equivalent install is `opencode plugin add openc
 
 - **From source while developing:** point the global `plugins` entry at the checkout (`"D:\\workbase\\plugin"` or `"D:/workbase/plugin"`), or close Desktop and launch a fresh instance with `opencode-desktop --plugin-dir D:\workbase\plugin` (and `--plugin-hot` to reload the GUI half in place on save). The app is single-instance — a second launch only focuses the existing window. The plugin needs no local `node_modules`; the host supplies `@opencode/plugin` and `@opencode/ui`, and TypeScript is executed directly.
 - **Per project:** nothing has to be installed per project. A project may add an optional `.opencode/crew.json` (see [Configuration](#configuration)).
-- **Roles:** Crew registers five hidden agents — `crew-researcher`, `crew-developer`, `crew-devops`, `crew-reviewer`, `crew-qa` — with `hidden: true`, `mode: "subagent"`, and explicit permission rules on those agents only. Normal sessions are never touched.
+- **Agents:** Crew registers six agents. The visible primary **Crew** agent (`crew`, `mode: "primary"`) appears in the agent picker next to Build and Plan; selecting it makes ordinary requests run the coordinator workflow without `/ship`, and it is read-only in your checkout (no edits, no direct subagents, no `git push`; its work goes through `crew_*` tools and dispatched workers). Five hidden role agents — `crew-researcher`, `crew-developer`, `crew-devops`, `crew-reviewer`, `crew-qa` — use `hidden: true`, `mode: "subagent"`, and explicit permission rules. A user-defined agent with id `crew` is preserved, not overwritten.
 
 ## Quick start
 
-1. Open a session in Desktop and type `/ship <task>` in the composer (for example `/ship add rate limiting to the login endpoint with tests`). `/ship` sends the Crew coordinator prompt: plan the work, split non-overlapping tasks, dispatch, review, merge, QA, report.
-2. Open the **Crew** panel for the routed session:
+1. Pick **Crew** in the agent picker (next to Build and Plan) and type your request — for example `add rate limiting to the login endpoint with tests`. The Crew agent's system prompt is the coordinator: every build/change request runs plan, briefs, dispatch, review, merge, QA and report automatically; pure questions can be answered directly.
+2. Or, from Build, Plan or any other agent, type `/ship <task>` in the composer (for example `/ship add rate limiting to the login endpoint with tests`). `/ship` sends the same Crew coordinator prompt into the current session.
+3. Open the **Crew** panel for the routed session:
    - the command **Crew: Toggle Mission Control** (`mod+alt+m`), or
    - the **Crew** panel tab in the side-panel strip, or
    - the titlebar pill (`● N ⚠ M`) when the crew has active work; clicking it toggles the panel.
-3. Without `/ship` you can still use the tools directly from any coordinator session: `crew_dispatch`, then `crew_review`, `crew_merge`, `crew_retry`, `crew_abandon`, `crew_status`. A normal session with no subagents shows only the coordinator card — quiet when unused, and no `crew.json` is required.
+4. You can also use the tools directly from any coordinator session: `crew_dispatch`, then `crew_review`, `crew_merge`, `crew_retry`, `crew_abandon`, `crew_status`. A normal session with no subagents shows only the coordinator card — quiet when unused, and no `crew.json` is required.
 
 The panel opens at half a 1920 display (960 pt) and has three tabs:
 
@@ -117,7 +118,7 @@ Seven bundled skills ship in `skills/`. The entry `SKILL.md` is a focused playbo
 
 | Skill | Used by | Covers (references) |
 |---|---|---|
-| `crew-orchestrate` | Coordinator | The `/ship` loop: plan, split non-overlapping tasks, role choice (developer / devops / researcher), verification plans in briefs, gates, swarm decisions, build-the-lever, escalation ladder, reporting (`brief-template.md`, `escalation-and-retries.md`) |
+| `crew-orchestrate` | Coordinator (Crew agent and `/ship`) | The `/ship` loop: plan, split non-overlapping tasks, role choice (developer / devops / researcher), verification plans in briefs, gates, swarm decisions, build-the-lever, escalation ladder, reporting (`brief-template.md`, `escalation-and-retries.md`) |
 | `crew-verify` | Shared by developer, devops, reviewer, QA | The verification pyramid: discover the repo's real gates, lint rules and anti-suppression policy, type checks, test authoring/integrity, evidence reports (`static-checks.md`, `test-authoring.md`, `verification-report.md`) |
 | `crew-research` | `crew-researcher` | Read-only investigation: search strategy, reference following, git archaeology, docs verification, citations, confidence, open questions (`research-playbook.md`) |
 | `crew-develop` | `crew-developer` | Worktree etiquette, implementation loop (baseline → TDD → static gates → commit), swarm protocol, reporting (`implementation-loop.md`, `swarm.md`, `commit-and-report.md`) |
@@ -191,7 +192,7 @@ npm run typecheck # tsc --noEmit for src/ and gui/
 - Server logic lives behind the narrow `CrewDeps` seam (`src/crew/deps.ts`, adapted from `ctx` in `src/index.ts`) with pure reducers (`state.ts`, `tasks.ts`, `describe.ts`, `config.ts`, `models.ts`) so everything is testable with Node's built-in test runner and `test/fakes/deps.ts`.
 - The GUI's pure selectors, store and layout logic live in `gui/lib/` and are unit-tested under `test/gui/` without importing `@opencode/plugin` or `@opencode/ui`.
 - TypeScript must stay erasable (no `enum`, `namespace`, parameter properties); relative imports use explicit `.ts` extensions.
-- Design and plan: `docs/superpowers/specs/2026-12-27-crew-design.md`, `docs/superpowers/plans/2026-12-27-crew.md`, the 1.1.0 deep-skills/DevOps/swarm spec and plan under `docs/superpowers/{specs,plans}/2026-12-28-*`, skill eval records under `docs/skills-evals/`, spike findings in `docs/spike-findings.md` (R10 nested subagents), acceptance record in `docs/acceptance.md`.
+- Design and plan: `docs/superpowers/specs/2026-12-27-crew-design.md`, `docs/superpowers/plans/2026-12-27-crew.md`, the 1.1.0 deep-skills/DevOps/swarm and 1.2.0 Crew primary agent specs and plans under `docs/superpowers/{specs,plans}/2026-12-28-*`, skill eval records under `docs/skills-evals/`, spike findings in `docs/spike-findings.md` (R10 nested subagents), acceptance record in `docs/acceptance.md`.
 
 ### Publishing a release
 

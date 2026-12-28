@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import type { PermissionRule } from "./deps.ts"
-import { rolePrompt } from "./prompts.ts"
+import { COORDINATOR_MARKER, coordinatorPrompt, rolePrompt } from "./prompts.ts"
 import type { CrewConfig, RoleKey } from "./types.ts"
 
 /**
@@ -17,6 +17,9 @@ import type { CrewConfig, RoleKey } from "./types.ts"
  * for QA is therefore granted per session at `session.create` (spike ruling
  * R3/R4), while the agent-level allow still reflects `roles.qa.browser`.
  */
+
+/** Visible primary agent the user selects in the agent picker (like Build / Plan). */
+export const COORDINATOR_AGENT_ID = "crew"
 
 export const ROLE_IDS: Record<RoleKey, string> = {
   researcher: "crew-researcher",
@@ -38,6 +41,19 @@ export interface RoleAgentDef {
   color: string
   permissions: PermissionRule[]
 }
+
+export interface CoordinatorAgentDef {
+  id: string
+  name: string
+  description: string
+  hidden: false
+  mode: "primary"
+  system: string
+  color: string
+  permissions: PermissionRule[]
+}
+
+export type CrewAgentDef = RoleAgentDef | CoordinatorAgentDef
 
 export interface RoleOptions {
   /** Absolute root of a developer's task worktree; edits are allowed only under it. */
@@ -307,6 +323,60 @@ function permissionsFor(role: RoleKey, config: CrewConfig, worktreeRoot?: string
   }
 }
 
+const COORDINATOR_TOOLS = [
+  "crew_update",
+  "crew_model",
+  "crew_decide",
+  "crew_escalate",
+  "crew_dispatch",
+  "crew_status",
+  "crew_review",
+  "crew_merge",
+  "crew_retry",
+  "crew_abandon",
+] as const
+
+/**
+ * Read-only orchestrator rules: `* ask` base, the coordinator's own `crew_*`
+ * tools, skills, reads, web and read-only git are allowed; edits, direct
+ * subagents and `git push` are denied outright (last match wins).
+ */
+function coordinatorPermissions(): PermissionRule[] {
+  const toolAllows: PermissionRule[] = COORDINATOR_TOOLS.map((action) => ({ action, resource: "*", effect: "allow" }))
+  return [
+    ASK_ALL,
+    SKILL_ALLOW,
+    ...READ_ALLOWS,
+    { action: "webfetch", resource: "*", effect: "allow" },
+    { action: "websearch", resource: "*", effect: "allow" },
+    { action: "question", resource: "*", effect: "allow" },
+    ...toolAllows,
+    ...shellAllow([...GIT_READ]),
+    EDIT_DENY_ALL,
+    ...GIT_PUSH_DENY,
+    NO_SUBAGENT,
+  ]
+}
+
+/**
+ * Visible primary agent: selecting Crew in the agent picker makes a normal
+ * request run the coordinator loop without `/ship`. It is an orchestrator,
+ * not an editor: read-only in the checkout, no direct subagents, no push.
+ */
+export function coordinatorAgentDef(): CoordinatorAgentDef {
+  return {
+    id: COORDINATOR_AGENT_ID,
+    name: "Crew",
+    description:
+      "Runs work through the Crew workflow: plans, dispatches developer, DevOps and researcher workers in worktrees, reviews, merges, runs QA and reports.",
+    hidden: false,
+    mode: "primary",
+    system: coordinatorPrompt(),
+    color: "#06b6d4",
+    permissions: coordinatorPermissions(),
+  }
+}
+
 /**
  * Definitions for the five hidden role agents. `override` is reserved for
  * registration policy (whether an existing agent with the same id may be
@@ -327,19 +397,25 @@ export function roleAgentDefs(config: CrewConfig, override: boolean, options: Ro
   }))
 }
 
-/** True when an existing agent looks like one Crew registered (hidden role agent with a @crew- prompt). */
+/**
+ * True when an existing agent looks like one Crew registered: a hidden role
+ * agent whose prompt references `@crew-*`, or the visible coordinator whose
+ * prompt starts with `COORDINATOR_MARKER`.
+ */
 function isCrewOwned(agent: { hidden?: boolean; system?: string }): boolean {
-  return agent.hidden === true && typeof agent.system === "string" && agent.system.includes("@crew-")
+  if (typeof agent.system !== "string") return false
+  if (agent.system.startsWith(COORDINATOR_MARKER)) return true
+  return agent.hidden === true && agent.system.includes("@crew-")
 }
 
 /**
- * Register (or refresh) the five hidden role agents in the host agent registry.
- * Agents without our ids are untouched; an existing agent with one of our ids is
- * refreshed only when it is Crew-owned (hidden, `@crew-` prompt), otherwise the
- * user's own definition is preserved.
+ * Register (or refresh) the visible Crew coordinator and the five hidden role
+ * agents in the host agent registry. Agents without our ids are untouched; an
+ * existing agent with one of our ids is refreshed only when it is Crew-owned,
+ * otherwise the user's own definition is preserved.
  */
 export async function registerRoles(ctx: Plugin.Context, config: CrewConfig, options: RoleOptions = {}): Promise<void> {
-  const defs = roleAgentDefs(config, false, options)
+  const defs: CrewAgentDef[] = [...roleAgentDefs(config, false, options), coordinatorAgentDef()]
   await ctx.agent.transform((editor) => {
     for (const def of defs) {
       const existing = editor.get(def.id) as unknown as { hidden?: boolean; system?: string } | undefined

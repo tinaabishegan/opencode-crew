@@ -3,8 +3,15 @@ import assert from "node:assert/strict"
 import type { Plugin } from "@opencode/plugin"
 import { DEFAULT_CONFIG } from "../../src/crew/config.ts"
 import type { CrewConfig } from "../../src/crew/types.ts"
-import { ROLE_SKILL, buildBrief, rolePrompt, shipPrompt } from "../../src/crew/prompts.ts"
-import { ROLE_IDS, registerRoles, registerShipCommand, roleAgentDefs } from "../../src/crew/roles.ts"
+import { COORDINATOR_MARKER, ROLE_SKILL, buildBrief, coordinatorPrompt, rolePrompt, shipPrompt } from "../../src/crew/prompts.ts"
+import {
+  COORDINATOR_AGENT_ID,
+  ROLE_IDS,
+  coordinatorAgentDef,
+  registerRoles,
+  registerShipCommand,
+  roleAgentDefs,
+} from "../../src/crew/roles.ts"
 
 const ROLES = ["researcher", "developer", "devops", "reviewer", "qa"] as const
 
@@ -67,6 +74,72 @@ test("rolePrompt starts with the skill directive, carries milestones and appends
   assert.ok(withInstr.includes("Use pnpm, never npm."))
   const blank = rolePrompt("developer", "   ")
   assert.ok(!blank.includes("Project instructions"))
+})
+
+test("coordinatorPrompt starts with the marker, loads both skills and carries the full coordinator loop", () => {
+  const p = coordinatorPrompt()
+  assert.ok(p.startsWith(COORDINATOR_MARKER), "starts with the ownership marker")
+  for (const part of [
+    "@crew-orchestrate",
+    "@crew-verify",
+    "non-overlapping",
+    "crew_dispatch",
+    "crew_review",
+    "crew_merge",
+    "crew_retry",
+    "crew_abandon",
+    "crew_decide",
+    "crew_escalate",
+    "devops",
+    "Do not edit files yourself",
+    "answer directly",
+  ]) {
+    assert.ok(p.includes(part), `coordinator prompt mentions ${part}`)
+  }
+})
+
+test("coordinatorAgentDef returns a visible primary Crew agent with read-only orchestration permissions", () => {
+  const def = coordinatorAgentDef()
+  assert.equal(COORDINATOR_AGENT_ID, "crew")
+  assert.equal(def.id, COORDINATOR_AGENT_ID)
+  assert.equal(def.name, "Crew")
+  assert.equal(def.mode, "primary")
+  assert.equal(def.hidden, false)
+  assert.match(def.color, /^#[0-9a-fA-F]{6}$/)
+  assert.ok(def.description.length > 20)
+  assert.ok(def.system.startsWith(COORDINATOR_MARKER))
+  assert.ok(def.system.includes("@crew-orchestrate"))
+
+  const has = (action: string, resource: string, effect: string) =>
+    def.permissions.some((r) => r.action === action && r.resource === resource && r.effect === effect)
+  assert.ok(has("*", "*", "ask"), "deny-by-default base")
+  for (const tool of [
+    "crew_update",
+    "crew_model",
+    "crew_decide",
+    "crew_escalate",
+    "crew_dispatch",
+    "crew_status",
+    "crew_review",
+    "crew_merge",
+    "crew_retry",
+    "crew_abandon",
+  ]) {
+    assert.ok(has(tool, "*", "allow"), `coordinator allows ${tool}`)
+  }
+  assert.ok(has("skill", "crew-*", "allow"))
+  assert.ok(has("read", "*", "allow"))
+  assert.ok(has("glob", "*", "allow"))
+  assert.ok(has("grep", "*", "allow"))
+  assert.ok(has("question", "*", "allow"))
+  assert.ok(has("shell", "git log *", "allow"))
+  assert.ok(has("shell", "git show *", "allow"))
+  assert.ok(has("edit", "**", "deny"), "cannot edit files")
+  assert.ok(has("subagent", "*", "deny"), "cannot spawn raw subagents")
+  assert.ok(has("shell", "git push *", "deny"), "cannot push")
+  assert.ok(!has("edit", "*", "allow"))
+  const denyEdit = def.permissions.findIndex((r) => r.action === "edit" && r.effect === "deny")
+  assert.ok(denyEdit > 0, "deny rules follow the base so last match wins")
 })
 
 test("developer permissions allow edits only inside the worktree, allow safe shell and deny git push", () => {
@@ -230,12 +303,25 @@ test("registerRoles creates hidden role agents, preserves user-defined ones and 
     },
   }
   await registerRoles(ctx as unknown as Plugin.Context, DEFAULT_CONFIG)
-  assert.deepEqual([...store.keys()].sort(), ["crew-developer", "crew-devops", "crew-qa", "crew-researcher", "crew-reviewer"])
+  assert.deepEqual([...store.keys()].sort(), [
+    "crew",
+    "crew-developer",
+    "crew-devops",
+    "crew-qa",
+    "crew-researcher",
+    "crew-reviewer",
+  ])
   const dev = store.get("crew-developer")!
   assert.equal(dev.hidden, true)
   assert.equal(dev.mode, "subagent")
   assert.ok(String(dev.system).includes("@crew-develop"))
   assert.ok(Array.isArray(dev.permissions) && dev.permissions.length > 0)
+  const coord = store.get("crew")!
+  assert.equal(coord.name, "Crew")
+  assert.equal(coord.mode, "primary")
+  assert.equal(coord.hidden, false)
+  assert.ok(String(coord.system).startsWith(COORDINATOR_MARKER))
+  assert.ok(Array.isArray(coord.permissions) && coord.permissions.length > 0)
   // User-defined agent with the same id is preserved untouched.
   assert.deepEqual(store.get("crew-qa"), {
     id: "crew-qa",
@@ -258,6 +344,49 @@ test("registerRoles creates hidden role agents, preserves user-defined ones and 
   }
   await registerRoles(ctx as unknown as Plugin.Context, withInstr)
   assert.ok(String(store.get("crew-researcher")!.system).includes("Cite ADRs."))
+})
+
+test("registerRoles preserves a user-defined crew agent and refreshes a Crew-owned coordinator", async () => {
+  const makeCtx = (store: Map<string, Record<string, unknown>>) => ({
+    agent: {
+      transform: async (cb: (editor: Record<string, unknown>) => void) => {
+        cb({
+          list: () => [...store.values()],
+          get: (id: string) => store.get(id),
+          update: (id: string, fn: (a: Record<string, unknown>) => void) => {
+            const base = store.get(id) ?? { id }
+            fn(base)
+            store.set(id, base)
+          },
+          remove: (id: string) => store.delete(id),
+        })
+        return { dispose: async () => {} }
+      },
+    },
+  })
+
+  const mine = {
+    id: "crew",
+    name: "My Crew",
+    description: "custom coordinator",
+    mode: "primary",
+    hidden: false,
+    system: "my own prompt",
+    permissions: [],
+  }
+  const userStore = new Map<string, Record<string, unknown>>([["crew", { ...mine }]])
+  await registerRoles(makeCtx(userStore) as unknown as Plugin.Context, DEFAULT_CONFIG)
+  assert.deepEqual(userStore.get("crew"), mine, "user-defined crew agent is untouched")
+
+  const crewStore = new Map<string, Record<string, unknown>>([
+    ["crew", { id: "crew", name: "Crew", description: "old", mode: "primary", hidden: false, system: `${COORDINATOR_MARKER} old`, permissions: [] }],
+  ])
+  await registerRoles(makeCtx(crewStore) as unknown as Plugin.Context, DEFAULT_CONFIG)
+  const refreshed = crewStore.get("crew")!
+  assert.ok(String(refreshed.system).includes("@crew-orchestrate"))
+  assert.ok(String(refreshed.system).includes("@crew-verify"))
+  assert.equal(refreshed.color, "#06b6d4")
+  assert.ok(Array.isArray(refreshed.permissions) && refreshed.permissions.length > 0)
 })
 
 test("registerShipCommand registers ship and hands raw prompt text and delivery to api.run", async () => {

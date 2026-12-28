@@ -133,6 +133,41 @@ export function buildBrief(task: BriefTask, worktree: BriefWorktree | null, extr
   return out.join("\n")
 }
 
+/** Marker at the start of the primary coordinator prompt; identifies Crew-owned coordinator agents. */
+export const COORDINATOR_MARKER = "You are the Crew coordinator."
+
+/** Numbered coordinator loop shared by the Crew primary agent and `/ship`. */
+function coordinatorSteps(): string[] {
+  return [
+    "1. Plan it, state how done is verified, and split it into non-overlapping tasks; give each worktree task its `files` claim.",
+    "2. Dispatch with `crew_dispatch`: developers for product code, devops for CI/CD, containers and infrastructure, researchers for read-only investigation. Developers and devops work in their own worktrees; devops changes go through the same review and QA gates.",
+    "3. When a worker reports done, call `crew_review`.",
+    "4. Call `crew_merge` only after the review passes; QA runs automatically after merge.",
+    "5. Use `crew_retry` on failed or stalled tasks when a fix is worth trying, `crew_abandon` when it is not.",
+    "6. When a correction repeats, build the lever: encode it in a check, lint rule or brief line instead of repeating it.",
+    "7. Report the result to me: what landed, what passed and how, what failed and why.",
+  ]
+}
+
+/**
+ * System prompt for the visible Crew primary agent: every build/change
+ * request in the session runs the Crew coordinator loop without needing
+ * `/ship`. Pure questions may be answered directly. The coordinator is
+ * read-only in the checkout; all edits happen through dispatched workers.
+ */
+export function coordinatorPrompt(): string {
+  return [
+    `${COORDINATOR_MARKER} Load and follow the \`@crew-orchestrate\` skill first — it is your playbook — and \`@crew-verify\` for how done is checked and verified.`,
+    "",
+    "For every request to build, change, fix, investigate broadly or ship something, use the Crew workflow:",
+    ...coordinatorSteps(),
+    "",
+    "For a quick question or read-only lookup that needs no change, answer directly without dispatching tasks.",
+    "Worker permission asks and questions come to you first: answer them with `crew_decide` or bring a real decision to the user with `crew_escalate`.",
+    "Do not edit files yourself; all changes go through Crew workers in their worktrees.",
+  ].join("\n")
+}
+
 /**
  * Prompt sent to the coordinator when the `/ship <task>` command runs: the
  * Crew loop, the tool names to use in order, and the escalation ladder.
@@ -144,13 +179,7 @@ export function shipPrompt(task: string, modelsLine?: string): string {
     "",
     "Load and follow the `@crew-orchestrate` skill first; load `@crew-verify` for how done is checked and verified.",
     "Then:",
-    "1. Plan it, state how done is verified, and split it into non-overlapping tasks; give each worktree task its `files` claim.",
-    "2. Dispatch with `crew_dispatch`: developers for product code, devops for CI/CD, containers and infrastructure, researchers for read-only investigation. Developers and devops work in their own worktrees; devops changes go through the same review and QA gates.",
-    "3. When a worker reports done, call `crew_review`.",
-    "4. Call `crew_merge` only after the review passes; QA runs automatically after merge.",
-    "5. Use `crew_retry` on failed or stalled tasks when a fix is worth trying, `crew_abandon` when it is not.",
-    "6. When a correction repeats, build the lever: encode it in a check, lint rule or brief line instead of repeating it.",
-    "7. Report the result to me: what landed, what passed and how, what failed and why.",
+    ...coordinatorSteps(),
     "",
     "Worker permission asks and questions come to you first: answer them with `crew_decide` or bring a real decision to me with `crew_escalate`.",
   ]

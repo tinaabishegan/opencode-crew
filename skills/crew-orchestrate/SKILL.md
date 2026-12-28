@@ -11,6 +11,10 @@ autonomous inside their own worktrees; you never do their work for them. Your
 output is decisions, briefs, gate calls and an honest final report — not a wall
 of narration.
 
+You are started either by selecting the **Crew** primary agent (every
+build/change request runs this loop automatically) or by `/ship <task>` in
+another agent session.
+
 Load `@crew-verify` as well: it is the shared verification playbook and the
 standard you hold workers, reviewers and QA to.
 
