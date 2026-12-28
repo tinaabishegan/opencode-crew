@@ -1,5 +1,5 @@
 import ui from "@opencode/ui"
-import type { ActInput, AgentNode, AgentSegment, CrewSnapshot, Need } from "../lib/types.ts"
+import type { ActInput, AgentNode, AgentSegment, AgentStep, CrewSnapshot, Need } from "../lib/types.ts"
 import type { FeedKindFilter, UiAction, UiState, UiTab } from "../lib/store.ts"
 import {
   MODEL_ROLES,
@@ -55,6 +55,8 @@ export interface OverviewProps {
   onDetails?(open: boolean): void
   /** Timeline segments from RPC `crew.timeline`. */
   segments: AgentSegment[]
+  /** Summarized bead steps for the selected agent (undefined while loading). */
+  selectedSteps?: AgentStep[]
   timelineHover: TimelineHover | null
   /** Feed entries newer than what the reader has seen while scrolled up. */
   feedUnseen: number
@@ -98,7 +100,14 @@ const PANEL_DEFAULT_H = 764
 // Versions for view.Memo
 // ---------------------------------------------------------------------------
 
-function treeVersion(snap: CrewSnapshot, ui: UiState, width: number, height: number): string {
+function stepsVersion(steps: AgentStep[] | undefined): string {
+  if (steps === undefined) return "loading"
+  return steps
+    .map((s) => `${s.kind}:${s.label}:${s.at ?? ""}:${s.error ? 1 : 0}:${s.count ?? 1}`)
+    .join("|")
+}
+
+function treeVersion(snap: CrewSnapshot, ui: UiState, width: number, height: number, stepsKey: string): string {
   const agents = snap.agents
     .map((a: AgentNode) =>
       [
@@ -127,7 +136,7 @@ function treeVersion(snap: CrewSnapshot, ui: UiState, width: number, height: num
   const asks = snap.asks.map((a) => `${a.id}:${a.title}`).join(",")
   return `${snap.rootID}:${snap.version}:${snap.planHeading ?? ""}:${agents}:${asks}:${tasksVersion(snap)}:${ui.collapsed.join(",")}:${
     ui.selectedId ?? ""
-  }:${ui.filter}:${ui.query}:${width}:${height}`
+  }:${ui.filter}:${ui.query}:${width}:${height}:${stepsKey}`
 }
 
 function drawerVersion(
@@ -135,6 +144,7 @@ function drawerVersion(
   model: DrawerModel,
   ui: UiState,
   now: number,
+  stepsKey: string,
   busyTaskIDs?: ReadonlySet<string>,
 ): string {
   const a = model.agent
@@ -164,12 +174,13 @@ function drawerVersion(
     snap.planHeading ?? "",
     tasksVersion(snap),
     a.name,
+    stepsKey,
     busyTaskIDs && busyTaskIDs.size > 0 ? [...busyTaskIDs].sort().join(",") : "",
     ticking ? Math.floor(now / 1000) : "",
   ].join("~")
 }
 
-function inspectorVersion(snap: CrewSnapshot, model: DrawerModel, detailsOpen: boolean): string {
+function inspectorVersion(snap: CrewSnapshot, model: DrawerModel, detailsOpen: boolean, stepsKey: string): string {
   const a = model.agent
   return [
     a.sessionID,
@@ -187,6 +198,7 @@ function inspectorVersion(snap: CrewSnapshot, model: DrawerModel, detailsOpen: b
     model.title,
     tasksVersion(snap),
     snap.planHeading ?? "",
+    stepsKey,
     detailsOpen ? 1 : 0,
   ].join("~")
 }
@@ -750,15 +762,17 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
         railItems,
       ),
     ]
+    const stepsKey = stepsVersion(p.selectedSteps)
     if (selectedModel) {
       const inspectorNode = view.Memo(
         "bough-inspector-section",
-        inspectorVersion(snap, selectedModel, detailsOpen),
+        inspectorVersion(snap, selectedModel, detailsOpen, stepsKey),
         () =>
           renderInspector(view, {
             snap,
             model: selectedModel,
             detailsOpen,
+            steps: p.selectedSteps,
             onOpenChat: p.onOpenChat,
             onAct: p.onAct,
             onDetails: (open) => p.onDetails?.(open),
@@ -786,13 +800,14 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
     if (detailsOpen && selectedModel) {
       const drawerNode = view.Memo(
         "crew-drawer-section",
-        drawerVersion(snap, selectedModel, st, p.now, p.busyTaskIDs),
+        drawerVersion(snap, selectedModel, st, p.now, stepsKey, p.busyTaskIDs),
         () =>
           renderDetailDrawer(view, {
             snap,
             model: selectedModel,
             now: p.now,
             busyTaskIDs: p.busyTaskIDs,
+            steps: p.selectedSteps,
             confirm: p.confirm,
             onClose: () => p.onDetails?.(false),
             onOpenChat: p.onOpenChat,
@@ -813,10 +828,11 @@ export function renderOverview(view: View, p: OverviewProps): UiNode {
         drawerNode ? [drawerNode] : [],
       )
     } else {
-      const boughNode = view.Memo("bough-tree-section", treeVersion(snap, st, tw, bodyH), () =>
+      const boughNode = view.Memo("bough-tree-section", treeVersion(snap, st, tw, bodyH, stepsKey), () =>
         renderChronology(view, {
           snap,
           selectedId: st.selectedId,
+          selectedSteps: p.selectedSteps,
           filter: st.filter,
           query: st.query,
           reducedMotion: p.reducedMotion,

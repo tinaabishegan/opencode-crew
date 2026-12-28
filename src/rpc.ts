@@ -1,6 +1,6 @@
 import { Rpc } from "@opencode/plugin/rpc"
 import type { Plugin } from "@opencode/plugin"
-import type { AgentSegment, CrewSnapshot } from "./crew/types.ts"
+import type { AgentSegment, AgentStep, CrewSnapshot } from "./crew/types.ts"
 
 /**
  * Crew RPC: the GUI half calls these through `Server.RpcAsync("crew", method, input)`
@@ -62,6 +62,13 @@ const timelineOutput = {
   items: { type: "object", additionalProperties: true },
 } as const
 
+const stepsInput = {
+  type: "object",
+  properties: { sessionID: { type: "string" }, agentSessionID: { type: "string" } },
+  required: ["sessionID", "agentSessionID"],
+  additionalProperties: false,
+} as const
+
 const eventData = {
   type: "object",
   properties: {
@@ -79,6 +86,7 @@ export const CrewRpc = Rpc.define({
     snapshot: { input: sessionIDInput, output: snapshotOutput },
     act: { input: actInput, output: actOutput },
     timeline: { input: sessionIDInput, output: timelineOutput },
+    steps: { input: stepsInput, output: timelineOutput },
   },
   events: {
     changed: { schema: eventData },
@@ -104,6 +112,7 @@ export interface CrewRpcApi {
   snapshot(sessionID: string): Promise<CrewSnapshot>
   act(input: ActInput): Promise<ActResult>
   timeline(sessionID: string): Promise<AgentSegment[]>
+  steps(agentSessionID: string): Promise<AgentStep[]>
 }
 
 /** Register the Crew RPC on one plugin instance (one per location runtime). */
@@ -119,6 +128,10 @@ export async function registerRpc(ctx: Plugin.Context, api: CrewRpcApi) {
     timeline: async (input: unknown) => {
       const { sessionID } = input as { sessionID: string }
       return api.timeline(sessionID)
+    },
+    steps: async (input: unknown) => {
+      const { agentSessionID } = input as { agentSessionID: string }
+      return api.steps(agentSessionID)
     },
   })
 }

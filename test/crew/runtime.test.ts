@@ -210,6 +210,34 @@ test("live session.created events with a nested time block also record creation 
   }
 })
 
+test("roots.steps summarizes an agent session's messages into bead steps", async () => {
+  const deps = createFakeDeps({ directory: "D:/proj" })
+  deps.messagesData.set("w1", [
+    { id: "u1", role: "user", at: 1, text: "fix retry" },
+    {
+      id: "m1",
+      role: "assistant",
+      at: 2,
+      text: "Fixed retry and tests pass.",
+      tools: [
+        { callID: "c1", name: "edit", input: { path: "src/retry.ts" }, status: "completed" },
+        { callID: "c2", name: "bash", input: { command: "pnpm test" }, status: "completed" },
+      ],
+    },
+  ])
+  const roots = createRoots(deps)
+  const steps = await roots.steps("w1")
+  assert.deepEqual(
+    steps.map((s) => [s.kind, s.label]),
+    [
+      ["edit", "Edited src/retry.ts"],
+      ["shell", "Ran pnpm test"],
+      ["report", "Reported: Fixed retry and tests pass."],
+    ],
+  )
+  assert.deepEqual(await roots.steps("missing"), [])
+})
+
 test("an unknown stored schemaVersion is ignored and defaults are used", async () => {
   const deps = createFakeDeps({ directory: "D:/proj" })
   deps.sessionsData.set("r", { id: "r", title: "auth", agent: "build", directory: "D:/proj" })

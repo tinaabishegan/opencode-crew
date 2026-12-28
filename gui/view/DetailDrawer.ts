@@ -1,8 +1,10 @@
 import ui from "@opencode/ui"
-import type { ActInput, AgentNode, CrewSnapshot, CrewTask, FeedEntry } from "../lib/types.ts"
+import type { ActInput, AgentNode, AgentStep, CrewSnapshot, CrewTask, FeedEntry } from "../lib/types.ts"
 import type { DrawerAction, DrawerModel } from "../lib/selectors.ts"
 import { formatElapsed, stateLabel, toolCallsPerMinute } from "../lib/selectors.ts"
 import { modelShort, roleColor, roleLabel, stateColor, stateGlyph, tooltipText } from "../theme.ts"
+import { agentBeadTimeline } from "../lib/beads.ts"
+import { renderBeadList } from "./Beads.ts"
 
 /**
  * In-place detail drawer rendered under the tree inside a vertical split pane.
@@ -24,6 +26,8 @@ export interface DetailDrawerProps {
   now: number
   /** Task ids whose retry/abandon RPC is in flight; their drawer buttons stay disabled. */
   busyTaskIDs?: ReadonlySet<string>
+  /** Summarized bead steps for the selected agent (undefined while loading). */
+  steps?: AgentStep[]
   /** Host confirm dialog (`Dialog.ConfirmAsync`); without it the action is sent directly. */
   confirm?(opts: ConfirmOptions): Promise<boolean>
   onClose(): void
@@ -344,6 +348,32 @@ export function renderDetailDrawer(view: View, p: DetailDrawerProps): UiNode {
 
   const files = renderFiles(view, p)
   const spark = renderSparkline(view, p)
+  const beads = agentBeadTimeline(agent, p.snap, p.steps)
+  const beadsSection = ui.col({ key: "crew-drawer-beads", gap: 4 }, [
+    ui.row({ key: "crew-drawer-beads-head", w: "full", align: "center", gap: 6 }, [
+      sectionLabel("beads-label", "WHAT IT DID"),
+      ui.spacer({ key: "beads-gap", grow: 1 }),
+      ...(beads.summary
+        ? [
+            ui.text(beads.summary, {
+              key: "beads-summary",
+              size: 10,
+              color: "text-weaker",
+              mono: true,
+              tabular: true,
+              shrink: true,
+              noWrap: true,
+            }),
+          ]
+        : []),
+    ]),
+    renderBeadList(view, {
+      timeline: beads,
+      role: agent.role,
+      loading: p.steps === undefined,
+      maxBeads: 40,
+    }),
+  ])
 
   return ui.col(
     {
@@ -361,6 +391,7 @@ export function renderDetailDrawer(view: View, p: DetailDrawerProps): UiNode {
       header,
       renderActions(view, p, task),
       ...(presenceLine ? [presenceLine] : []),
+      beadsSection,
       activity,
       ...(reportSection ? [reportSection] : []),
       ...(files ? [files] : []),

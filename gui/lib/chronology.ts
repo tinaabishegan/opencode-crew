@@ -289,6 +289,8 @@ export const CHRONO_GEOMETRY = {
 export interface ChronoRowLayout {
   index: number
   top: number
+  /** Outer height of the row: the base chapter plus any expanded bead summary. */
+  height: number
   /** Y of the row's tick on the progress spine. */
   spineY: number
   /** Y of the phase-card connectors. */
@@ -305,19 +307,22 @@ export interface ChronoLayout {
   rows: ChronoRowLayout[]
 }
 
-export function chronoLayout(width: number, rowCount: number): ChronoLayout {
+export function chronoLayout(width: number, rowCount: number, extras?: number[]): ChronoLayout {
   const w = Math.max(320, Math.round(width))
   const g = CHRONO_GEOMETRY
   const contentX = g.CONTENT_X
   const contentW = Math.max(180, w - contentX - g.CONTENT_RIGHT)
   const cardW = Math.max(56, Math.floor((contentW - g.CARD_GAP * 2) / 3))
   const rows: ChronoRowLayout[] = []
+  let top = g.TOP
   for (let i = 0; i < rowCount; i++) {
-    const top = g.TOP + i * g.ROW_PITCH
+    const extra = Math.max(0, Number.isFinite(extras?.[i]) ? extras![i] : 0)
+    const height = g.ROW_H + extra
     const [c0, c1, c2] = [contentX, contentX + cardW + g.CARD_GAP, contentX + 2 * (cardW + g.CARD_GAP)]
     rows.push({
       index: i,
       top,
+      height,
       spineY: top + 15,
       cardY: top + g.HEADER_H + g.HEADER_GAP + g.CARD_H / 2,
       contentX,
@@ -325,7 +330,8 @@ export function chronoLayout(width: number, rowCount: number): ChronoLayout {
       cardW,
       cardXs: [c0, c1, c2],
     })
+    top += height + g.ROW_GAP
   }
-  const height = rowCount > 0 ? g.TOP + (rowCount - 1) * g.ROW_PITCH + g.ROW_H + g.BOTTOM : g.TOP + g.ROW_H + g.BOTTOM
+  const height = rowCount > 0 ? rows[rowCount - 1].top + rows[rowCount - 1].height + g.BOTTOM : g.TOP + g.ROW_H + g.BOTTOM
   return { width: w, height, rows }
 }

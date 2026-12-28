@@ -9,7 +9,7 @@ import {
   type UiAction,
   type UiState,
 } from "./lib/store.ts"
-import type { ActInput, ActResult, AgentSegment, CrewSnapshot } from "./lib/types.ts"
+import type { ActInput, ActResult, AgentSegment, AgentStep, CrewSnapshot } from "./lib/types.ts"
 import { feedToast, unseenWhileScrolled } from "./lib/feed.ts"
 import { pillLabel, shouldNotify, tabTitle, withoutHiddenNeeds } from "./lib/selectors.ts"
 import { pillIcon, toastVariant } from "./theme.ts"
@@ -49,6 +49,12 @@ interface PanelState {
   segmentsFetched: boolean
   segmentsInFlight: boolean
   segmentsDirty: boolean
+  /** Bead step summaries keyed by agent session id (runtime only). */
+  stepsByAgent: Record<string, AgentStep[]>
+  stepsInFlight: Set<string>
+  /** Last fetch time and agent updatedAt stamp per agent, to refresh live steps. */
+  stepsFetchedAt: Record<string, number>
+  stepsStamp: Record<string, number>
   timelineHover: TimelineHover | null
   /** Feed scroll state: paused while the reader is away from the top. */
   feedScrolledUp: boolean
@@ -156,6 +162,10 @@ export default plugin.defineWindow((ctx) => {
         segmentsFetched: false,
         segmentsInFlight: false,
         segmentsDirty: false,
+        stepsByAgent: {},
+        stepsInFlight: new Set<string>(),
+        stepsFetchedAt: {},
+        stepsStamp: {},
         timelineHover: null,
         feedScrolledUp: false,
         feedLastSeenAt: 0,
@@ -167,6 +177,55 @@ export default plugin.defineWindow((ctx) => {
       panels.set(sessionId, st)
     }
     return st
+  }
+
+  const STEPS_THROTTLE_MS = 1500
+
+  /**
+   * Fetch (or refresh) the bead steps for one agent. Loaded once on selection;
+   * active agents refresh when their snapshot stamp moves (throttled), and a
+   * finished agent refreshes once when it settles so the final report bead lands.
+   */
+  const ensureSteps = (sessionId: string, agentID: string | null | undefined, force = false): void => {
+    if (!agentID) return
+    const st = stateFor(sessionId)
+    if (st.stepsInFlight.has(agentID)) return
+    const agent = st.ui.snapshot?.agents.find((a) => a.sessionID === agentID)
+    const stamp = agent?.time.updatedAt ?? 0
+    const active =
+      agent !== undefined &&
+      (agent.state === "thinking" || agent.state === "tool" || agent.state === "waiting" || agent.state === "blocked")
+    const cached = st.stepsByAgent[agentID]
+    const now = Date.now()
+    if (!force && cached !== undefined) {
+      if (st.stepsStamp[agentID] === stamp && !active) return
+      if (st.stepsStamp[agentID] === stamp) return
+      if (now - (st.stepsFetchedAt[agentID] ?? 0) < STEPS_THROTTLE_MS) return
+    }
+    if (!force && cached === undefined && now - (st.stepsFetchedAt[agentID] ?? 0) < STEPS_THROTTLE_MS) return
+    st.stepsInFlight.add(agentID)
+    st.stepsFetchedAt[agentID] = now
+    st.stepsStamp[agentID] = stamp
+    void (async () => {
+      let ok = false
+      try {
+        const res = await Server.RpcAsync<{ output?: AgentStep[] }>("crew", "steps", {
+          sessionID: sessionId,
+          agentSessionID: agentID,
+        })
+        const steps = res.ok ? res.json?.output : undefined
+        if (res.ok && Array.isArray(steps)) {
+          st.stepsByAgent[agentID] = steps
+          ok = true
+        }
+      } catch {
+        // Leave the cache entry missing so the next selection or refresh retries.
+      } finally {
+        st.stepsInFlight.delete(agentID)
+        if (!ok) st.stepsStamp[agentID] = -1
+        changed.Fire()
+      }
+    })()
   }
 
   const rpcError = (res: ServerResponse<unknown>): string => {
@@ -337,6 +396,7 @@ export default plugin.defineWindow((ctx) => {
         }
         st.error = null
         observeSnapshot(snap)
+        ensureSteps(sessionId, st.ui.selectedId)
       } else {
         st.error = res.ok ? "crew.snapshot returned no snapshot" : rpcError(res)
       }
@@ -518,12 +578,18 @@ export default plugin.defineWindow((ctx) => {
           changed.Fire()
         },
         segments: st.segments,
+        selectedSteps: st.ui.selectedId ? st.stepsByAgent[st.ui.selectedId] : undefined,
         timelineHover: st.timelineHover,
         feedUnseen: unseen,
         onAction: (action: UiAction) => {
+          const prevSelected = st.ui.selectedId
           st.ui = reduceUi(st.ui, action)
           // The full detail view only lives on Overview with a selected agent.
           if (!st.ui.drawerOpen || st.ui.tab !== "overview") st.detailsOpen = false
+          // Selecting a new agent (or reopening the same one) refreshes its bead steps.
+          if (st.ui.selectedId && (prevSelected !== st.ui.selectedId || action.type === "openAgent" || action.type === "select")) {
+            ensureSteps(sessionId, st.ui.selectedId, prevSelected !== st.ui.selectedId)
+          }
           // Persist the plain slice per session (never the snapshot).
           uiStore.Set(sessionId, persistableUi(st.ui))
           changed.Fire()

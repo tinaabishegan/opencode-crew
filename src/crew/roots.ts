@@ -1,6 +1,7 @@
 import { segmentsFor, applyEvent, applyTask, buildSnapshot, createRoot, tailReportText, type RootState } from "./state.ts"
+import { stepsFromMessages } from "./steps.ts"
 import type { CrewDeps, MessageRecord, PermissionRecord, SessionRecord } from "./deps.ts"
-import type { AgentSegment, CrewSnapshot, CrewTask, RoleKey, RoleModel } from "./types.ts"
+import type { AgentSegment, AgentStep, CrewSnapshot, CrewTask, RoleKey, RoleModel } from "./types.ts"
 
 /**
  * Root runtime: one RootState per coordinator session, hydrated from persisted
@@ -22,6 +23,8 @@ export interface Roots {
   snapshot(sessionID: string): Promise<CrewSnapshot>
   /** All segments for every agent under the root, oldest first, open bars closed at now. */
   timeline(sessionID: string): Promise<AgentSegment[]>
+  /** Summarized bead steps for one agent session (live or hydrated from its messages). */
+  steps(agentSessionID: string): Promise<AgentStep[]>
   /** Persist the root; resolves true on success and false after recording `persistError`. */
   persist(root: RootState): Promise<boolean>
   publish(root: RootState, needsChanged: boolean): Promise<void>
@@ -188,6 +191,17 @@ export function createRoots(deps: CrewDeps): Roots {
       for (const sid of root.agents.keys()) segs.push(...segmentsFor(root, sid, now))
       segs.sort((a, b) => a.start - b.start || a.sessionID.localeCompare(b.sessionID))
       return segs
+    },
+
+    async steps(agentSessionID: string): Promise<AgentStep[]> {
+      let msgs: MessageRecord[] = []
+      try {
+        msgs = await deps.sessions.messages(agentSessionID)
+      } catch (err) {
+        logWarn(deps, `steps: messages ${agentSessionID} failed: ${String(err)}`)
+        return []
+      }
+      return stepsFromMessages(msgs)
     },
 
     async persist(root: RootState): Promise<boolean> {

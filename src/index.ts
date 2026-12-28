@@ -185,6 +185,7 @@ function createHub(deps: CrewDeps): Hub {
     snapshot: (sessionID) => hub.roots.snapshot(sessionID),
     act: (input) => act(hub, input),
     timeline: (sessionID) => hub.roots.timeline(sessionID),
+    steps: (agentSessionID) => hub.roots.steps(agentSessionID),
   }
   deps.publish = async (event, data) => {
     await hub.emit(event, data ?? {})

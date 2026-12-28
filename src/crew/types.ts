@@ -164,6 +164,23 @@ export interface AgentSegment {
   label: string
 }
 
+/** One summarized bead in an agent's activity timeline ("Read 2 files", "Ran pnpm test", …). */
+export type AgentStepKind = "read" | "edit" | "search" | "shell" | "web" | "agent" | "note" | "report" | "other"
+
+export interface AgentStep {
+  kind: AgentStepKind
+  /** Short past-tense summary shown on the bead. */
+  label: string
+  /** Longer tooltip detail (file list, command output context, full report). */
+  detail?: string
+  /** Timestamp of the assistant message that produced the step. */
+  at?: number
+  /** Number of underlying calls folded into this bead. */
+  count?: number
+  /** True when the tool reported an error. */
+  error?: boolean
+}
+
 export interface CrewEvent {
   id: string
   type: string

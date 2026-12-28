@@ -1,5 +1,5 @@
 import ui from "@opencode/ui"
-import type { ActInput, CrewSnapshot, CrewTask } from "../lib/types.ts"
+import type { ActInput, AgentStep, CrewSnapshot, CrewTask } from "../lib/types.ts"
 import type { DrawerModel } from "../lib/selectors.ts"
 import {
   agentTone,
@@ -19,6 +19,8 @@ import {
   taskStatusText,
 } from "../lib/plan.ts"
 import { BOUGH, roleColor, stateTitle, tooltipText } from "../theme.ts"
+import { agentBeadTimeline } from "../lib/beads.ts"
+import { renderBeadList } from "./Beads.ts"
 
 /**
  * The Bough rail's task plan panel and compact agent inspector. The plan leads
@@ -350,6 +352,8 @@ export interface InspectorProps {
   snap: CrewSnapshot
   model: DrawerModel
   detailsOpen: boolean
+  /** Summarized bead steps for the selected agent (undefined while loading). */
+  steps?: AgentStep[]
   onOpenChat(sessionID: string): void
   onAct(input: ActInput): void
   onDetails(open: boolean): void
@@ -369,6 +373,7 @@ export function renderInspector(view: View, p: InspectorProps): UiNode {
   const meta = `${stateTitle(a.state, a.waitingOn)}${goal && goal !== label ? ` · ${goal}` : ""}`
   const metaColor: Color = tone === "blocked" ? BOUGH.brass : "text-weak"
   const doing = agentDoing(a, p.snap)
+  const beadTimeline = agentBeadTimeline(a, p.snap, p.steps)
 
   return ui.col(
     {
@@ -427,6 +432,37 @@ export function renderInspector(view: View, p: InspectorProps): UiNode {
             mono: true,
             tabular: true,
             shrink: true,
+          }),
+        ]),
+        ui.col({ key: "insp-beads", w: "full", gap: 3, mt: 10 }, [
+          ui.row({ key: "insp-beads-head", w: "full", align: "center", gap: 6 }, [
+            ui.text("WHAT IT DID", {
+              key: "insp-beads-label",
+              size: 9.5,
+              weight: "semibold",
+              color: "text-weak",
+              tracking: 0.5,
+            }),
+            ui.spacer({ key: "insp-beads-gap", grow: 1 }),
+            ...(beadTimeline.summary
+              ? [
+                  ui.text(beadTimeline.summary, {
+                    key: "insp-beads-summary",
+                    size: 9,
+                    color: "text-weaker",
+                    mono: true,
+                    tabular: true,
+                    shrink: true,
+                    noWrap: true,
+                  }),
+                ]
+              : []),
+          ]),
+          renderBeadList(view, {
+            timeline: beadTimeline,
+            role: a.role,
+            loading: p.steps === undefined,
+            maxBeads: 5,
           }),
         ]),
         ui.row({ key: "insp-actions", align: "center", gap: 7, mt: 10, wrap: true }, [

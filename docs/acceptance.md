@@ -1007,3 +1007,36 @@ phase mapping and states, phase agent selection, timeline span, layout
 geometry, duration/clock formatting, and agent creation-time hydration and
 live-event capture. The live host loads the new plugin and the legacy session
 snapshot exposes creation timestamps for all 37 agents and 12 tasks.
+
+### 2026-12-28: Release 1.5.0 - bead-string timeline for a selected agent
+
+Crew is packaged as `opencode-crew@1.5.0`.
+
+**Why.** Clicking a phase card (for example the developer in a chapter) only
+showed its current status and the raw feed. The reader asked for a timeline
+summary of what that agent actually did, drawn as a string of beads.
+
+**Step derivation.** New pure module `src/crew/steps.ts` turns an agent
+session's messages into compact `AgentStep` beads: adjacent reads, edits and
+searches fold into one bead with a file/pattern list; each shell command, web
+lookup, delegation, presence update and the final report sentence get their
+own bead; failures are flagged. Long sessions keep the first five and last
+eight beads with a middle `+N more steps` bead. A new `crew.steps` RPC returns
+these steps for any agent session (live or hydrated from history), with the
+root runtime closing over `deps.sessions.messages`.
+
+**Panel.** `gui/lib/beads.ts` wraps steps with a start bead (`developer started
+· T-2`) and an end bead (`Finished` / `Failed`, left open while working),
+clocks and `+m ss` offsets, and a summary (`6 steps · 5m 37s`). `gui/view/Beads.ts`
+draws the cord, beads and labels vertically for the rail inspector and full
+detail drawer, and horizontally as a strip inside the selected Overview chapter
+(click a phase card and that chapter expands with the agent's bead timeline).
+The rail inspector shows the first five beads; Details shows the full strand.
+The GUI fetches `crew.steps` when an agent is selected and refreshes active
+agents as their snapshot stamp moves, throttled to 1.5 s.
+
+**Verification.** `npm test` passes (321 tests, 0 failures) and `npm run
+typecheck` is clean. New tests cover step classification/grouping/compaction,
+failed tools, missing steps, bead start/end/offset/summary math, chapter layout
+expansion, and `roots.steps` from messages. The live host returns beads for
+the T-2 developer of the legacy session through the new RPC.

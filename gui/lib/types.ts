@@ -143,6 +143,18 @@ export interface AgentSegment {
   label: string
 }
 
+export type AgentStepKind = "read" | "edit" | "search" | "shell" | "web" | "agent" | "note" | "report" | "other"
+
+/** One bead of an agent's activity timeline (mirrors `AgentStep` in src/crew/types.ts). */
+export interface AgentStep {
+  kind: AgentStepKind
+  label: string
+  detail?: string
+  at?: number
+  count?: number
+  error?: boolean
+}
+
 export type FeedKind = "status" | "tool" | "update" | "report" | "gate" | "escalation"
 
 export interface FeedEntry {

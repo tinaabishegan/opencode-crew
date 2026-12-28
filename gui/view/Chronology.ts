@@ -1,6 +1,6 @@
 import ui from "@opencode/ui"
 import type { AgentFilter } from "../lib/selectors.ts"
-import type { AgentNode, CrewSnapshot, Role } from "../lib/types.ts"
+import type { AgentNode, AgentStep, CrewSnapshot, Role } from "../lib/types.ts"
 import {
   CHRONO_GEOMETRY,
   chronoLayout,
@@ -11,8 +11,13 @@ import {
   type ChronoPhaseState,
   type ChronoRow,
 } from "../lib/chronology.ts"
-import { agentDoing, agentPercent, planSummary } from "../lib/plan.ts"
+import { agentDoing, agentPercent, planSummary, roleDisplayName } from "../lib/plan.ts"
+import { agentBeadTimeline } from "../lib/beads.ts"
 import { BOUGH, roleColor, roleIcon, stateTitle, tooltipText } from "../theme.ts"
+import { renderBeadStrip } from "./Beads.ts"
+
+/** Extra row height reserved below the phase cards for the selected agent's bead summary. */
+const EXPANDED_BEAD_H = 96
 
 /**
  * Chronological Overview: the third dimension is time. Tasks are chapters in
@@ -25,6 +30,8 @@ import { BOUGH, roleColor, roleIcon, stateTitle, tooltipText } from "../theme.ts
 export interface ChronologyProps {
   snap: CrewSnapshot
   selectedId: string | null
+  /** Bead steps for the selected agent (undefined while loading). */
+  selectedSteps?: AgentStep[]
   filter: AgentFilter
   query: string
   reducedMotion?: boolean
@@ -440,16 +447,55 @@ function renderRow(
     row.phases.map((phase) => renderPhaseCard(view, snap, phase, row, lr.cardW, p.selectedId, p)),
   )
 
+  const selectedAgent = row.phases.find((ph) => ph.agent?.sessionID === p.selectedId)?.agent
+  const selectedTimeline = selectedAgent ? agentBeadTimeline(selectedAgent, snap, p.selectedSteps) : null
+  const beadSummary =
+    selectedAgent && selectedTimeline
+      ? ui.col({ key: `chrono-beads-${row.task.id}`, w: "full", gap: 3, pt: 8, shrink: false }, [
+          ui.row({ key: `chrono-beads-head-${row.task.id}`, w: "full", align: "center", gap: 6, shrink: false }, [
+            ui.text(`${roleDisplayName(selectedAgent.role)} · what it did`, {
+              key: "chrono-beads-label",
+              size: 9.5,
+              weight: "semibold",
+              color: roleColor(selectedAgent.role),
+              tracking: 0.4,
+              shrink: true,
+            }),
+            ui.spacer({ key: "chrono-beads-gap", grow: 1 }),
+            ...(selectedTimeline.summary
+              ? [
+                  ui.text(selectedTimeline.summary, {
+                    key: "chrono-beads-summary",
+                    size: 9,
+                    color: "text-weaker",
+                    mono: true,
+                    tabular: true,
+                    shrink: true,
+                    noWrap: true,
+                  }),
+                ]
+              : []),
+          ]),
+          renderBeadStrip(view, {
+            timeline: selectedTimeline,
+            role: selectedAgent.role,
+            width: Math.max(240, lr.contentW - gapAfterGutter),
+            loading: p.selectedSteps === undefined,
+            maxBeads: 6,
+          }),
+        ])
+      : null
+
   const content = ui.col(
     {
       key: `chrono-content-${row.task.id}`,
       w: lr.contentW,
-      h: CHRONO_GEOMETRY.ROW_H,
+      h: lr.height,
       gap: CHRONO_GEOMETRY.HEADER_GAP,
       shrink: false,
       pl: gapAfterGutter,
     },
-    [header, cards],
+    beadSummary ? [header, cards, beadSummary] : [header, cards],
   )
 
   return ui.row(
@@ -457,7 +503,7 @@ function renderRow(
       key: `chrono-row-${row.task.id}`,
       pin: { left: 0, top: lr.top },
       w: layout.width,
-      h: CHRONO_GEOMETRY.ROW_H,
+      h: lr.height,
       align: "start",
       gap: 0,
     },
@@ -667,7 +713,10 @@ function renderHeader(view: View, snap: CrewSnapshot, rows: ChronoRow[], p: Chro
 export function renderChronology(view: View, p: ChronologyProps): UiNode {
   const allRows = taskChronologyRows(p.snap)
   const rows = allRows.filter((r) => rowMatches(r, p.filter, p.query))
-  const layout = chronoLayout(p.width, rows.length)
+  const extras = rows.map((r) =>
+    r.phases.some((ph) => ph.agent?.sessionID === p.selectedId) ? EXPANDED_BEAD_H : 0,
+  )
+  const layout = chronoLayout(p.width, rows.length, extras)
   const g = CHRONO_GEOMETRY
   const summary = planSummary(p.snap)
   const percent = summary?.percent ?? 0
