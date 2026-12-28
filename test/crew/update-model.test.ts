@@ -10,7 +10,7 @@ import type { CrewConfig, RoleKey, RoleModel } from "../../src/crew/types.ts"
 import { crewToolDefs, registerTools, type ToolDef } from "../../src/tools.ts"
 import { act } from "../../src/index.ts"
 
-const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "reviewer", "qa"]
+const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "devops", "reviewer", "qa"]
 const FLASH = "go/deepseek-v4.1-flash-1214"
 
 function setup() {
@@ -78,7 +78,7 @@ test("crew_model all sets a session override, updates the snapshot and survives 
   assert.equal(res.ok, true, res.content)
 
   const root = await roots.hydrate("r")
-  assert.deepEqual(modelOverrides(root), { researcher: FLASH, developer: FLASH, reviewer: FLASH, qa: FLASH })
+  assert.deepEqual(modelOverrides(root), { researcher: FLASH, developer: FLASH, devops: FLASH, reviewer: FLASH, qa: FLASH })
   const eff = effectiveModels(root, DEFAULT_CONFIG, null)
   for (const role of ROLE_KEYS) assert.deepEqual(eff[role], { model: FLASH, source: "session" })
 
@@ -101,7 +101,7 @@ test("crew_model unknown model fails with close matches and leaves overrides unc
   assert.equal(res.ok, false)
   assert.ok(res.content.includes("deepseek-v4.1-flash-1214"), `lists close matches: ${res.content}`)
   const root = await roots.hydrate("r")
-  assert.deepEqual(modelOverrides(root), { researcher: null, developer: null, reviewer: null, qa: null })
+  assert.deepEqual(modelOverrides(root), { researcher: null, developer: null, devops: null, reviewer: null, qa: null })
 })
 
 test("crew_model inherit clears one role and falls back to project or coordinator", async () => {
@@ -151,6 +151,7 @@ test("effectiveModels follows precedence: session > role model > top-level model
   const eff: Record<RoleKey, RoleModel> = effectiveModels(root, cfg, { providerID: "go", id: "coord" })
   assert.deepEqual(eff.researcher, { model: FLASH, source: "session" })
   assert.deepEqual(eff.developer, { model: "anthropic/claude-sonnet-4", source: "project" })
+  assert.deepEqual(eff.devops, { model: "go/deepseek-v4.1-pro", source: "default" })
   assert.deepEqual(eff.reviewer, { model: "go/deepseek-v4.1-pro", source: "default" })
   assert.deepEqual(eff.qa, { model: "go/deepseek-v4.1-pro", source: "default" })
   const bare = effectiveModels({ modelOverrides: {} } as never, DEFAULT_CONFIG, { providerID: "go", id: "coord" })
@@ -191,7 +192,7 @@ test("registerTools sets the crew namespace and registers tools with codemode:fa
   assert.deepEqual(input.required, ["note"])
   const model = defs.find((d) => d.name === "model")!
   const mschema = model.input as { properties: { role: { enum: string[] } }; required?: string[] }
-  assert.deepEqual(mschema.properties.role.enum, ["researcher", "developer", "reviewer", "qa", "all"])
+  assert.deepEqual(mschema.properties.role.enum, ["researcher", "developer", "devops", "reviewer", "qa", "all"])
   assert.equal(mschema.required, undefined)
 })
 
@@ -219,6 +220,11 @@ test("RPC act set_model validates payload and applies the override through the e
   assert.equal(missing.ok, false)
   const ok = await act(hub, { sessionID: "r", action: "set_model", payload: { role: "qa", model: FLASH } })
   assert.equal(ok.ok, true)
+  const ops = await act(hub, { sessionID: "r", action: "set_model", payload: { role: "devops", model: FLASH } })
+  assert.equal(ops.ok, true)
   const root = await roots.hydrate("r")
   assert.equal(root.modelOverrides?.qa, FLASH)
+  assert.equal(root.modelOverrides?.devops, FLASH)
+  const snap = await roots.snapshot("r")
+  assert.deepEqual(snap.models.devops, { model: FLASH, source: "session" })
 })

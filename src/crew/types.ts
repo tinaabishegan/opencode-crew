@@ -3,7 +3,8 @@
  * No token, cost or usage fields exist anywhere in this model.
  */
 
-export type RoleKey = "researcher" | "developer" | "reviewer" | "qa"
+export type RoleKey = "researcher" | "developer" | "devops" | "reviewer" | "qa"
+export type DispatchRole = "developer" | "devops" | "researcher"
 export type Role = "coordinator" | RoleKey | "subagent"
 export type AgentState = "idle" | "thinking" | "tool" | "blocked" | "waiting" | "done" | "failed"
 
@@ -66,8 +67,8 @@ export interface CrewTask {
   brief: string
   /** Advisory ownership list from crew_dispatch. */
   files: string[]
-  /** Dispatch role: developers get a worktree; researchers run read-only in the checkout. */
-  role?: "developer" | "researcher"
+  /** Dispatch role: developers and devops get a worktree; researchers run read-only in the checkout. */
+  role?: DispatchRole
   stage: TaskStage
   health: TaskHealth
   /** "worker session missing" | "worktree missing" | "worker failed" */
@@ -208,6 +209,12 @@ export interface DeveloperRoleConfig {
   maxParallel: number
 }
 
+export interface DevopsRoleConfig {
+  agent: string
+  model: string | null
+  maxParallel: number
+}
+
 export interface ReviewerRoleConfig {
   agent: string
   model: string | null
@@ -224,6 +231,7 @@ export interface QaRoleConfig {
 export interface CrewRolesConfig {
   researcher: ResearcherRoleConfig
   developer: DeveloperRoleConfig
+  devops: DevopsRoleConfig
   reviewer: ReviewerRoleConfig
   qa: QaRoleConfig
 }

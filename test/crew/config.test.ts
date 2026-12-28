@@ -12,6 +12,9 @@ test("defaults: qa commands empty, browser on, no model", () => {
   assert.equal(config.roles.reviewer.maxRounds, 2)
   assert.equal(config.roles.researcher.agent, "crew-researcher")
   assert.equal(config.roles.developer.agent, "crew-developer")
+  assert.equal(config.roles.devops.agent, "crew-devops")
+  assert.equal(config.roles.devops.model, null)
+  assert.equal(config.roles.devops.maxParallel, 2)
   assert.equal(config.roles.reviewer.agent, "crew-reviewer")
   assert.equal(config.roles.qa.agent, "crew-qa")
   assert.equal(config.roles.researcher.instructions, "")
@@ -32,6 +35,7 @@ test("errors name every bad path and keep good fields", () => {
     roles: {
       researcher: { instructions: 7 },
       developer: { maxParallel: 0, agent: "" },
+      devops: { maxParallel: 0, agent: "", model: 7 },
       reviewer: { maxRounds: 1.5 },
       qa: { browser: "yes", commands: ["npm test", 3], agent: "crew-qa-custom" },
     },
@@ -43,6 +47,9 @@ test("errors name every bad path and keep good fields", () => {
     "roles.researcher.instructions",
     "roles.developer.maxParallel",
     "roles.developer.agent",
+    "roles.devops.maxParallel",
+    "roles.devops.agent",
+    "roles.devops.model",
     "roles.reviewer.maxRounds",
     "roles.qa.browser",
     "roles.qa.commands[1]",
@@ -58,6 +65,8 @@ test("errors name every bad path and keep good fields", () => {
   assert.deepEqual(config.roles.qa.commands, [])
   assert.equal(config.roles.qa.browser, true)
   assert.equal(config.roles.developer.maxParallel, 4)
+  assert.equal(config.roles.devops.maxParallel, 2)
+  assert.equal(config.roles.devops.agent, "crew-devops")
   assert.equal(config.roles.reviewer.maxRounds, 2)
 })
 
@@ -79,6 +88,7 @@ test("valid overrides parse cleanly", () => {
     roles: {
       researcher: { instructions: "read only" },
       developer: { model: "go/dev", maxParallel: 2 },
+      devops: { agent: "ops-custom", model: "go/ops", maxParallel: 3 },
       reviewer: { maxRounds: 3 },
       qa: { model: "go/qa", commands: ["npm test", "npm run e2e"], browser: false },
     },
@@ -91,6 +101,9 @@ test("valid overrides parse cleanly", () => {
   assert.equal(config.roles.researcher.instructions, "read only")
   assert.equal(config.roles.developer.model, "go/dev")
   assert.equal(config.roles.developer.maxParallel, 2)
+  assert.equal(config.roles.devops.agent, "ops-custom")
+  assert.equal(config.roles.devops.model, "go/ops")
+  assert.equal(config.roles.devops.maxParallel, 3)
   assert.equal(config.roles.reviewer.maxRounds, 3)
   assert.equal(config.roles.qa.model, "go/qa")
   assert.deepEqual(config.roles.qa.commands, ["npm test", "npm run e2e"])
@@ -104,11 +117,14 @@ test("parseCrewConfig clones: mutating the result never touches DEFAULT_CONFIG o
   const first = parseCrewConfig({ roles: { qa: { commands: ["x"] } } }).config
   first.roles.qa.commands.push("y")
   first.roles.developer.maxParallel = 99
+  first.roles.devops.maxParallel = 99
   assert.deepEqual(DEFAULT_CONFIG.roles.qa.commands, [])
   assert.equal(DEFAULT_CONFIG.roles.developer.maxParallel, 4)
+  assert.equal(DEFAULT_CONFIG.roles.devops.maxParallel, 2)
   const second = parseCrewConfig({}).config
   assert.deepEqual(second.roles.qa.commands, [])
   assert.equal(second.roles.developer.maxParallel, 4)
+  assert.equal(second.roles.devops.maxParallel, 2)
 })
 
 test("loadCrewConfig passes the directory path readFile should receive", async () => {

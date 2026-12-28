@@ -21,9 +21,12 @@ import type { CrewConfig, RoleKey } from "./types.ts"
 export const ROLE_IDS: Record<RoleKey, string> = {
   researcher: "crew-researcher",
   developer: "crew-developer",
+  devops: "crew-devops",
   reviewer: "crew-reviewer",
   qa: "crew-qa",
 }
+
+const ROLE_ORDER: RoleKey[] = ["researcher", "developer", "devops", "reviewer", "qa"]
 
 export interface RoleAgentDef {
   id: string
@@ -49,8 +52,15 @@ const ROLE_META: Record<RoleKey, { name: string; description: string; color: str
   },
   developer: {
     name: "Crew Developer",
-    description: "Implements one Crew task inside its own git worktree, runs tests and commits the change on its branch.",
+    description:
+      "Implements one Crew task inside its own git worktree, runs tests and commits the change on its branch. May swarm explore/general subagents for parallel work.",
     color: "#3b82f6",
+  },
+  devops: {
+    name: "Crew DevOps",
+    description:
+      "Implements one CI/CD, container, infrastructure or release-engineering task in its own git worktree, validates locally and commits on its branch. May swarm explore/general subagents for parallel pipeline research.",
+    color: "#f59e0b",
   },
   reviewer: {
     name: "Crew Reviewer",
@@ -83,6 +93,17 @@ const EDIT_DENY_ALL: PermissionRule = { action: "edit", resource: "**", effect: 
 
 const NO_QUESTION: PermissionRule = { action: "question", resource: "*", effect: "deny" }
 const NO_SUBAGENT: PermissionRule = { action: "subagent", resource: "*", effect: "deny" }
+
+/**
+ * Implementation roles may swarm the two built-in helpers. The wildcard deny
+ * comes first and the explicit allows come after it (last match wins), so every
+ * other agent id stays denied.
+ */
+const SWARM_ALLOWS: PermissionRule[] = [
+  NO_SUBAGENT,
+  { action: "subagent", resource: "explore", effect: "allow" },
+  { action: "subagent", resource: "general", effect: "allow" },
+]
 
 /** Test, typecheck, lint and build commands a developer/reviewer/QA may run without asking. */
 const TEST_BUILD_COMMANDS = [
@@ -117,7 +138,44 @@ const TEST_BUILD_COMMANDS = [
   "go vet*",
 ]
 
-/** Read-only git commands plus the local branch/commit moves a developer owns. */
+/**
+ * Local CI/CD, container and infrastructure validation a DevOps worker may run
+ * without asking. Remote, deploy, cluster-mutating and install commands are
+ * deliberately absent: they fall through to `ask` and reach the coordinator.
+ */
+const DEVOPS_COMMANDS = [
+  "docker build*",
+  "docker compose config*",
+  "docker compose build*",
+  "docker compose ps*",
+  "docker compose logs*",
+  "actionlint*",
+  "shellcheck *",
+  "hadolint *",
+  "yamllint *",
+  "terraform fmt -check*",
+  "terraform validate*",
+  "tofu fmt -check*",
+  "tofu validate*",
+  "helm lint*",
+  "helm template*",
+  "kubectl apply --dry-run=client*",
+  "kubectl create --dry-run=client*",
+  "gh run list*",
+  "gh run view*",
+  "gh workflow list*",
+  "gh workflow view*",
+  "gh pr view*",
+  "gh pr checks*",
+  "gh pr list*",
+  "gh release list*",
+  "gh release view*",
+  "gh issue list*",
+  "gh issue view*",
+  "gh repo view*",
+]
+
+/** Read-only git commands plus the local branch/commit moves a developer or DevOps worker owns. */
 const GIT_READ = [
   "git status",
   "git status *",
@@ -210,7 +268,18 @@ function permissionsFor(role: RoleKey, config: CrewConfig, worktreeRoot?: string
         ...shellAllow([...TEST_BUILD_COMMANDS, ...GIT_READ, ...GIT_WRITE]),
         ...GIT_PUSH_DENY,
         NO_QUESTION,
-        NO_SUBAGENT,
+        ...SWARM_ALLOWS,
+      ]
+    case "devops":
+      return [
+        ...base,
+        ...READ_ALLOWS,
+        EDIT_DENY_ALL,
+        ...(worktreeRoot ? [{ action: "edit", resource: worktreeEditPattern(worktreeRoot), effect: "allow" as const }] : []),
+        ...shellAllow([...TEST_BUILD_COMMANDS, ...DEVOPS_COMMANDS, ...GIT_READ, ...GIT_WRITE]),
+        ...GIT_PUSH_DENY,
+        NO_QUESTION,
+        ...SWARM_ALLOWS,
       ]
     case "reviewer":
       return [
@@ -239,15 +308,14 @@ function permissionsFor(role: RoleKey, config: CrewConfig, worktreeRoot?: string
 }
 
 /**
- * Definitions for the four hidden role agents. `override` is reserved for
+ * Definitions for the five hidden role agents. `override` is reserved for
  * registration policy (whether an existing agent with the same id may be
  * replaced); the definitions themselves are identical either way.
- * `options.worktreeRoot` scopes the developer's edit allow to a task worktree.
+ * `options.worktreeRoot` scopes the developer/devops edit allow to a task worktree.
  */
 export function roleAgentDefs(config: CrewConfig, override: boolean, options: RoleOptions = {}): RoleAgentDef[] {
   void override
-  const roles: RoleKey[] = ["researcher", "developer", "reviewer", "qa"]
-  return roles.map((role) => ({
+  return ROLE_ORDER.map((role) => ({
     id: ROLE_IDS[role],
     name: ROLE_META[role].name,
     description: ROLE_META[role].description,
@@ -265,7 +333,7 @@ function isCrewOwned(agent: { hidden?: boolean; system?: string }): boolean {
 }
 
 /**
- * Register (or refresh) the four hidden role agents in the host agent registry.
+ * Register (or refresh) the five hidden role agents in the host agent registry.
  * Agents without our ids are untouched; an existing agent with one of our ids is
  * refreshed only when it is Crew-owned (hidden, `@crew-` prompt), otherwise the
  * user's own definition is preserved.

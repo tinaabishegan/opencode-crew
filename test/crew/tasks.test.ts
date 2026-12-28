@@ -2,6 +2,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import {
   activeDeveloperTasks,
+  activeDevopsTasks,
   failTask,
   findTask,
   isTerminal,
@@ -64,11 +65,27 @@ test("activeDeveloperTasks keeps only active developer stages", () => {
     task({ id: "T-7", stage: "failed" }),
     task({ id: "T-8", stage: "abandoned" }),
     task({ id: "T-9", stage: "building", role: "researcher" }),
+    task({ id: "T-10", stage: "building", role: "devops" }),
   ]
   assert.deepEqual(
     activeDeveloperTasks(tasks).map((t) => t.id),
     ["T-1", "T-2", "T-3", "T-4", "T-5"],
   )
+  assert.deepEqual(
+    activeDevopsTasks(tasks).map((t) => t.id),
+    ["T-10"],
+  )
+  // active stages only for devops
+  const opsDone = task({ id: "T-11", stage: "done", role: "devops" })
+  const opsFailed = task({ id: "T-12", stage: "failed", role: "devops" })
+  assert.deepEqual(activeDevopsTasks([opsDone, opsFailed]), [])
+})
+
+test("overlappingTask includes active devops tasks in the conflict check", () => {
+  const ops = task({ id: "T-1", files: ["Dockerfile"], stage: "building", role: "devops" })
+  const hit = overlappingTask([ops], ["Dockerfile"])
+  assert.equal(hit?.id, "T-1")
+  assert.equal(overlappingTask([ops], ["src/a.ts"]), undefined)
 })
 
 test("overlappingTask: empty files never conflict; exact intersection conflicts", () => {

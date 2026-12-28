@@ -3,7 +3,8 @@ import type { CrewDeps, PermissionRule } from "./deps.ts"
 import type { CrewTask } from "./types.ts"
 
 /**
- * Session-scoped edit rules for a developer session. The host resolves `edit`
+ * Session-scoped edit rules for a worktree worker session (developer or
+ * devops). The host resolves `edit`
  * resources relative to the session's Location (the worktree) even when the
  * tool input is absolute (verified live), and wildcard patterns only match
  * whole values with `*`/`?` (no negated classes), so: allow every internal

@@ -10,7 +10,7 @@ import type { AgentSegment, CrewSnapshot, CrewTask, RoleKey, RoleModel } from ".
 
 export const STORAGE_PREFIX = "crew/root/"
 const SCHEMA_VERSION = 1
-const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "reviewer", "qa"]
+const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "devops", "reviewer", "qa"]
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v)

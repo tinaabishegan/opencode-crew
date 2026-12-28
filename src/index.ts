@@ -87,9 +87,9 @@ export async function act(hub: Pick<Hub, "deps" | "roots" | "engine">, input: Ac
         const payload = input.payload ?? {}
         const role = typeof payload.role === "string" ? payload.role.trim() : ""
         const model = typeof payload.model === "string" ? payload.model.trim() : ""
-        if (!role) return { ok: false, error: 'set_model needs payload.role ("researcher" | "developer" | "reviewer" | "qa" | "all")' }
+        if (!role) return { ok: false, error: 'set_model needs payload.role ("researcher" | "developer" | "devops" | "reviewer" | "qa" | "all")' }
         if (role !== "all" && !ROLE_KEYS.includes(role as RoleKey)) {
-          return { ok: false, error: `unknown role "${role}": use researcher, developer, reviewer, qa or all` }
+          return { ok: false, error: `unknown role "${role}": use researcher, developer, devops, reviewer, qa or all` }
         }
         if (!model) return { ok: false, error: 'set_model needs payload.model ("providerID/modelID" or "inherit")' }
         const root = await hub.roots.hydrate(input.sessionID)

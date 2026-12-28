@@ -40,7 +40,7 @@ export type RootState = {
   createdAt: number
 }
 
-const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "reviewer", "qa"]
+const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "devops", "reviewer", "qa"]
 const OPEN_END = -1
 const MAX_FEED = 200
 const MAX_FILES = 20

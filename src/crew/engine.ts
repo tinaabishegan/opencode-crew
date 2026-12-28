@@ -24,6 +24,7 @@ import { addAsk, appendFeed, applyEvent, applyTask, refreshPendingAsks, settleAs
 import {
   abandonTask,
   activeDeveloperTasks,
+  activeDevopsTasks,
   beginReview,
   canMerge,
   failTask,
@@ -52,7 +53,7 @@ import {
 import type { CrewDeps } from "./deps.ts"
 import type { Roots } from "./roots.ts"
 import type { ActResult } from "../rpc.ts"
-import type { AgentNode, AgentState, CrewConfig, CrewEvent, CrewTask, ModelRef, PendingAsk, RoleKey, RoleModel } from "./types.ts"
+import type { AgentNode, AgentState, CrewConfig, CrewEvent, CrewTask, DispatchRole, ModelRef, PendingAsk, RoleKey, RoleModel } from "./types.ts"
 
 /**
  * Crew workflow engine: the only place that mutates a root on behalf of a tool
@@ -61,7 +62,7 @@ import type { AgentNode, AgentState, CrewConfig, CrewEvent, CrewTask, ModelRef, 
  * can use them without a live host.
  */
 
-export const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "reviewer", "qa"]
+export const ROLE_KEYS: RoleKey[] = ["researcher", "developer", "devops", "reviewer", "qa"]
 
 type Obj = Record<string, unknown>
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -129,8 +130,6 @@ export interface DecideResult {
   ok: boolean
   error?: string
 }
-
-export type DispatchRole = "developer" | "researcher"
 
 export interface DispatchInput {
   title: string
@@ -334,7 +333,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
 
   const setModel: CrewEngine["setModel"] = async (root, input) => {
     const role = input.role
-    if (role !== "all" && !ROLE_KEYS.includes(role)) return { ok: false, error: `unknown role "${String(role)}": use researcher, developer, reviewer, qa or all` }
+    if (role !== "all" && !ROLE_KEYS.includes(role)) return { ok: false, error: `unknown role "${String(role)}": use researcher, developer, devops, reviewer, qa or all` }
     const roles: RoleKey[] = role === "all" ? ROLE_KEYS : [role]
     const model = typeof input.model === "string" ? input.model.trim() : ""
     if (!model) return { ok: false, error: 'model is required: "providerID/modelID" or "inherit"' }
@@ -390,7 +389,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     const coordinator = await coordinatorModelOf(root)
 
     if (roleIn !== undefined && roleIn !== "all" && !ROLE_KEYS.includes(roleIn as RoleKey)) {
-      return { ok: false, content: `unknown role "${roleIn}": use researcher, developer, reviewer, qa or all.` }
+      return { ok: false, content: `unknown role "${roleIn}": use researcher, developer, devops, reviewer, qa or all.` }
     }
     if (modelIn === undefined) {
       const table = effectiveModels(root, config, coordinator)
@@ -407,7 +406,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     if (!roleIn) {
       return {
         ok: false,
-        content: 'crew_model needs a role when setting a model: researcher, developer, reviewer, qa or all (model "inherit" clears an override).',
+        content: 'crew_model needs a role when setting a model: researcher, developer, devops, reviewer, qa or all (model "inherit" clears an override).',
       }
     }
     const res = await setModel(root, { role: roleIn as RoleKey | "all", model: modelIn })
@@ -1265,7 +1264,8 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       }
     }
     const notes = typeof input.notes === "string" ? input.notes.trim() : ""
-    const role: DispatchRole = task.role === "researcher" ? "researcher" : "developer"
+    const role: DispatchRole = task.role === "researcher" ? "researcher" : task.role === "devops" ? "devops" : "developer"
+    const isWorktreeRole = role !== "researcher"
     const slug = slugify(task.title)
     const name = `@${slug}`
 
@@ -1293,7 +1293,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
 
     // Resolve everything fallible before touching the old attempt.
     let target = ""
-    if (role === "developer") {
+    if (isWorktreeRole) {
       const configured = typeof config.merge.target === "string" ? config.merge.target.trim() : ""
       target = configured || (await currentBranch(deps, root.directory)) || task.worktree?.target || ""
       if (!target) {
@@ -1319,7 +1319,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     // Fresh worktree + branch from the current target; the old branch is deleted
     // first so the same branch name can be reused (best effort).
     let worktree: TaskWorktree | undefined
-    if (role === "developer") {
+    if (isWorktreeRole) {
       const old = task.worktree
       if (old) {
         await removeTaskWorktree(deps, old, projectID)
@@ -1351,12 +1351,14 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       }
     }
 
-    const permissions = role === "developer" && worktree ? developerSessionPermissions() : undefined
+    const permissions = isWorktreeRole && worktree ? developerSessionPermissions() : undefined
+    const workerAgent =
+      role === "devops" ? config.roles.devops.agent : role === "developer" ? config.roles.developer.agent : config.roles.researcher.agent
     let session: Awaited<ReturnType<CrewDeps["sessions"]["create"]>>
     try {
       session = await deps.sessions.create({
         title: name,
-        agent: role === "developer" ? config.roles.developer.agent : config.roles.researcher.agent,
+        agent: workerAgent,
         ...(model ? { model: { ...model } } : {}),
         location: { directory: worktree ? worktree.directory : root.directory },
         metadata: { crew: { rootID: root.rootID, taskID: task.id, role, parentID: root.rootID, label: slug } },
@@ -1373,7 +1375,9 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     const extra =
       role === "developer"
         ? `You are @crew-develop: load and follow \`@crew-develop\` before starting. This is attempt ${attemptNo} of ${task.id} in a fresh worktree on branch \`${worktree!.branch}\`: the previous attempt failed and its detail is in the brief above. Work only in this worktree, commit your work on the branch, leave the worktree clean, never \`git push\`, and report what changed, what you ran and what is left when done.`
-        : `You are @crew-research: load and follow \`@crew-research\` before starting. This is attempt ${attemptNo} of ${task.id}: read-only investigation in the project checkout at \`${root.directory}\`. Do not edit files, create branches or commit. Return findings with file:line citations, confidence and open questions.`
+        : role === "devops"
+          ? `You are @crew-devops: load and follow \`@crew-devops\` before starting. This is attempt ${attemptNo} of ${task.id} in a fresh worktree on branch \`${worktree!.branch}\`: the previous attempt failed and its detail is in the brief above. Work only in this worktree, validate locally, commit your work on the branch, leave the worktree clean, never \`git push\` or deploy, and report what changed, what you ran and what is left when done.`
+          : `You are @crew-research: load and follow \`@crew-research\` before starting. This is attempt ${attemptNo} of ${task.id}: read-only investigation in the project checkout at \`${root.directory}\`. Do not edit files, create branches or commit. Return findings with file:line citations, confidence and open questions.`
     const briefText = buildBrief({ ...task, brief: nextBrief }, worktree ? { branch: worktree.branch, directory: worktree.directory } : null, extra)
     try {
       await deps.sessions.prompt(session.id, briefText)
@@ -1523,7 +1527,15 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     const isWorker = task.workerSessionID === sessionID
     const isReviewer = task.reviewerSessionID === sessionID
     const isQa = task.qaSessionID === sessionID
-    const actor = isWorker ? (task.role === "researcher" ? "researcher" : "developer") : isReviewer ? "reviewer" : "qa"
+    const actor = isWorker
+      ? task.role === "researcher"
+        ? "researcher"
+        : task.role === "devops"
+          ? "devops"
+          : "developer"
+      : isReviewer
+        ? "reviewer"
+        : "qa"
     const now = deps.now()
 
     if (outcome !== "succeeded") {
@@ -1621,13 +1633,14 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       return { ok: false, content: "crew_dispatch needs a non-empty brief: what to build or investigate, constraints and how done is checked." }
     }
     const roleIn = typeof input.role === "string" && input.role.trim().length > 0 ? input.role.trim() : "developer"
-    if (roleIn !== "developer" && roleIn !== "researcher") {
+    if (roleIn !== "developer" && roleIn !== "devops" && roleIn !== "researcher") {
       return {
         ok: false,
-        content: `unknown role "${roleIn}": use "developer" (default, own worktree) or "researcher" (read-only, main checkout).`,
+        content: `unknown role "${roleIn}": use "developer" (default, own worktree), "devops" (own worktree, CI/CD and infrastructure) or "researcher" (read-only, main checkout).`,
       }
     }
     const role: DispatchRole = roleIn
+    const isWorktreeRole = role !== "researcher"
     const files: string[] = []
     if (input.files !== undefined) {
       if (!Array.isArray(input.files)) {
@@ -1662,12 +1675,13 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     }
     const modelLabel = model ? formatModel(model) : "coordinator's model"
 
-    if (role === "developer") {
-      const active = activeDeveloperTasks(root.tasks)
-      if (active.length >= config.roles.developer.maxParallel) {
+    if (isWorktreeRole) {
+      const maxParallel = role === "devops" ? config.roles.devops.maxParallel : config.roles.developer.maxParallel
+      const active = role === "devops" ? activeDevopsTasks(root.tasks) : activeDeveloperTasks(root.tasks)
+      if (active.length >= maxParallel) {
         return {
           ok: false,
-          content: `developer limit reached (maxParallel ${config.roles.developer.maxParallel}): ${active.length} active developer tasks (${active.map((t) => t.id).join(", ")}). Wait for one to land or raise roles.developer.maxParallel in .opencode/crew.json.`,
+          content: `${role} limit reached (maxParallel ${maxParallel}): ${active.length} active ${role} tasks (${active.map((t) => t.id).join(", ")}). Wait for one to land or raise roles.${role}.maxParallel in .opencode/crew.json.`,
         }
       }
       const clash = overlappingTask(root.tasks, files)
@@ -1687,7 +1701,7 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     const projectID = rootRec?.projectID ?? deps.projectID ?? ""
 
     let worktree: TaskWorktree | undefined
-    if (role === "developer") {
+    if (isWorktreeRole) {
       const target = (typeof config.merge.target === "string" ? config.merge.target.trim() : "") || (await currentBranch(deps, root.directory)) || ""
       if (!target) {
         return {
@@ -1712,12 +1726,14 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
       }
     }
 
-    const permissions = role === "developer" && worktree ? developerSessionPermissions() : undefined
+    const permissions = isWorktreeRole && worktree ? developerSessionPermissions() : undefined
+    const workerAgent =
+      role === "devops" ? config.roles.devops.agent : role === "developer" ? config.roles.developer.agent : config.roles.researcher.agent
     let session
     try {
       session = await deps.sessions.create({
         title: name,
-        agent: role === "developer" ? config.roles.developer.agent : config.roles.researcher.agent,
+        agent: workerAgent,
         ...(model ? { model: { ...model } } : {}),
         location: { directory: worktree ? worktree.directory : root.directory },
         metadata: { crew: { rootID: root.rootID, taskID, role, parentID: root.rootID, label: slug } },
@@ -1737,7 +1753,9 @@ export function createEngine(deps: CrewDeps, roots: Roots): CrewEngine {
     const extra =
       role === "developer"
         ? `You are @crew-develop: load and follow \`@crew-develop\` before starting. Work only in this worktree on branch \`${worktree!.branch}\`. Commit your work on the branch, leave the worktree clean, never \`git push\`, and report what changed, what you ran and what is left when done.`
-        : `You are @crew-research: load and follow \`@crew-research\` before starting. This is read-only investigation in the project checkout at \`${root.directory}\`: do not edit files, create branches or commit. Return findings with file:line citations, confidence and open questions.`
+        : role === "devops"
+          ? `You are @crew-devops: load and follow \`@crew-devops\` before starting. Work only in this worktree on branch \`${worktree!.branch}\`. Validate locally, commit your work on the branch, leave the worktree clean, never \`git push\` or deploy, and report what changed, what you ran and what is left when done.`
+          : `You are @crew-research: load and follow \`@crew-research\` before starting. This is read-only investigation in the project checkout at \`${root.directory}\`: do not edit files, create branches or commit. Return findings with file:line citations, confidence and open questions.`
     const briefText = buildBrief(task, worktree ? { branch: worktree.branch, directory: worktree.directory } : null, extra)
     try {
       await deps.sessions.prompt(session.id, briefText)

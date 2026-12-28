@@ -1,4 +1,4 @@
-import type { CrewTask, TaskStage } from "./types.ts"
+import type { CrewTask, DispatchRole, TaskStage } from "./types.ts"
 
 /**
  * Pure Crew task helpers (spec §8.4, §10). No host calls, no timers: the engine
@@ -17,7 +17,7 @@ export interface NewTaskInput {
   title: string
   brief: string
   files?: string[]
-  role?: "developer" | "researcher"
+  role?: DispatchRole
   now: number
 }
 
@@ -49,8 +49,18 @@ export function nextTaskID(tasks: CrewTask[]): string {
   return `T-${max + 1}`
 }
 
-/** In-flight developer tasks: active stages and not researcher work. */
+/** In-flight developer tasks: active stages, role developer (a missing role predates devops and counts as developer). */
 export function activeDeveloperTasks(tasks: CrewTask[]): CrewTask[] {
+  return tasks.filter((t) => (t.role ?? "developer") === "developer" && ACTIVE_STAGES.includes(t.stage))
+}
+
+/** In-flight devops tasks: active stages and role devops. */
+export function activeDevopsTasks(tasks: CrewTask[]): CrewTask[] {
+  return tasks.filter((t) => t.role === "devops" && ACTIVE_STAGES.includes(t.stage))
+}
+
+/** In-flight worktree tasks (developer and devops): the set whose file claims can collide. */
+export function activeWorktreeTasks(tasks: CrewTask[]): CrewTask[] {
   return tasks.filter((t) => t.role !== "researcher" && ACTIVE_STAGES.includes(t.stage))
 }
 
@@ -63,14 +73,15 @@ export function normalizeClaim(path: string): string {
 }
 
 /**
- * First in-flight developer task whose file claim intersects `files`. Empty
- * `files` never conflicts; terminal tasks and researcher tasks never conflict.
+ * First in-flight worktree task (developer or devops) whose file claim
+ * intersects `files`. Empty `files` never conflicts; terminal tasks and
+ * researcher tasks never conflict.
  */
 export function overlappingTask(tasks: CrewTask[], files: string[], exceptID?: string): CrewTask | undefined {
   const claims = files.map(normalizeClaim).filter((f) => f.length > 0)
   if (claims.length === 0) return undefined
   const wanted = new Set(claims)
-  for (const t of activeDeveloperTasks(tasks)) {
+  for (const t of activeWorktreeTasks(tasks)) {
     if (exceptID && t.id === exceptID) continue
     for (const f of t.files) {
       if (wanted.has(normalizeClaim(f))) return t

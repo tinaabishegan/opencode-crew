@@ -244,6 +244,52 @@ test("crew_retry on a failed QA task starts attempt 2 with a fresh worktree and 
   }
 })
 
+test("crew_retry keeps a devops task on the devops role, agent, model and a fresh worktree", async () => {
+  const ctx = setup({ merge: { target: "main" }, roles: { devops: { model: "go/deepseek-v4.1-flash-1214" } } })
+  const { deps, roots, engine } = ctx
+  const opsDir = "C:/fake/worktrees/t-1-add-ci-workflow"
+  const opsBranch = "crew/T-1-add-ci-workflow"
+  await seedTask(ctx, {
+    title: "Add CI workflow",
+    brief: "Add CI that runs lint and tests on pull requests.",
+    files: [".github/workflows/ci.yml"],
+    role: "devops",
+    workerSessionID: "w1",
+    worktree: { name: "t-1-add-ci-workflow", branch: opsBranch, directory: opsDir, target: "main" },
+  })
+  deps.gitResults.push({ code: 1, stdout: "", stderr: `error: branch '${opsBranch}' not found.` })
+
+  const res = await engine.retryHandler("r", { taskID: "T-1", notes: "Pin actions to full commit SHAs." })
+  assert.equal(res.ok, true, res.content)
+  assert.equal(res.data?.role, "devops")
+  assert.equal(res.data?.branch, opsBranch)
+
+  assert.deepEqual(deps.interrupts, ["w1", "rv1", "qa1"])
+  assert.equal(deps.worktreeRecords.length, 1, "devops retry creates a fresh worktree")
+  assert.equal(deps.createdSessions.length, 1)
+  const worker = deps.createdSessions[0]
+  assert.equal(worker.agent, "crew-devops")
+  assert.equal(worker.model?.id, "deepseek-v4.1-flash-1214", "uses roles.devops.model")
+  assert.deepEqual(worker.metadata, { crew: { rootID: "r", taskID: "T-1", role: "devops", parentID: "r", label: "add-ci-workflow" } })
+  assert.deepEqual(worker.permissions, developerSessionPermissions())
+  const prompt = deps.prompts[0].text
+  for (const part of ["@crew-devops", "attempt 2", "Pin actions to full commit SHAs.", "Add CI that runs lint and tests on pull requests.", opsBranch]) {
+    assert.ok(prompt.includes(part), `devops retry brief mentions ${part}: ${prompt}`)
+  }
+  assert.ok(!prompt.includes("@crew-develop"), "devops retry does not switch to the developer skill")
+
+  const snap = await roots.snapshot("r")
+  const task = snap.tasks[0]
+  assert.equal(task.role, "devops")
+  assert.equal(task.stage, "building")
+  assert.equal(task.attempt, 2)
+  assert.equal(task.workerSessionID, worker.id)
+  assert.equal(task.worktree?.branch, opsBranch)
+  const agent = snap.agents.find((a) => a.sessionID === worker.id)!
+  assert.equal(agent.role, "devops")
+  assert.equal(agent.agent, "crew-devops")
+})
+
 test("crew_retry works for a stalled task with a missing worker session, ignores interrupt errors and records the stall reason", async () => {
   const ctx = setup({ merge: { target: "main" } })
   const { deps, roots, engine } = ctx

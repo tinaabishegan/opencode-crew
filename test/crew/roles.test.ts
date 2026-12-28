@@ -6,7 +6,7 @@ import type { CrewConfig } from "../../src/crew/types.ts"
 import { ROLE_SKILL, buildBrief, rolePrompt, shipPrompt } from "../../src/crew/prompts.ts"
 import { ROLE_IDS, registerRoles, registerShipCommand, roleAgentDefs } from "../../src/crew/roles.ts"
 
-const ROLES = ["researcher", "developer", "reviewer", "qa"] as const
+const ROLES = ["researcher", "developer", "devops", "reviewer", "qa"] as const
 
 function withQaBrowser(browser: boolean): CrewConfig {
   return { ...DEFAULT_CONFIG, roles: { ...DEFAULT_CONFIG.roles, qa: { ...DEFAULT_CONFIG.roles.qa, browser } } }
@@ -16,21 +16,23 @@ test("ROLE_IDS and ROLE_SKILL map every role to its agent id and bundled skill",
   assert.deepEqual(ROLE_IDS, {
     researcher: "crew-researcher",
     developer: "crew-developer",
+    devops: "crew-devops",
     reviewer: "crew-reviewer",
     qa: "crew-qa",
   })
   assert.deepEqual(ROLE_SKILL, {
     researcher: "crew-research",
     developer: "crew-develop",
+    devops: "crew-devops",
     reviewer: "crew-review",
     qa: "crew-qa-e2e",
   })
 })
 
-test("roleAgentDefs returns four hidden subagent definitions with role prompts", () => {
+test("roleAgentDefs returns five hidden subagent definitions with role prompts", () => {
   const defs = roleAgentDefs(DEFAULT_CONFIG, false)
-  assert.equal(defs.length, 4)
-  assert.deepEqual(defs.map((d) => d.id), ["crew-researcher", "crew-developer", "crew-reviewer", "crew-qa"])
+  assert.equal(defs.length, 5)
+  assert.deepEqual(defs.map((d) => d.id), ["crew-researcher", "crew-developer", "crew-devops", "crew-reviewer", "crew-qa"])
   for (const d of defs) {
     assert.equal(d.hidden, true)
     assert.equal(d.mode, "subagent")
@@ -53,6 +55,13 @@ test("rolePrompt starts with the skill directive, carries milestones and appends
   assert.ok(p.startsWith("Load and follow the `@crew-develop` skill"), "starts with the skill directive")
   assert.ok(p.includes("crew_update"))
   assert.ok(p.includes("never on a timer"))
+  assert.ok(p.includes("@crew-verify"), "developer also loads the shared verification playbook")
+  assert.ok(p.includes("explore") && p.includes("general"), "developer prompt mentions swarm agents")
+  const ops = rolePrompt("devops")
+  assert.ok(ops.startsWith("Load and follow the `@crew-devops` skill"), "devops starts with its skill directive")
+  assert.ok(ops.includes("@crew-verify"))
+  assert.ok(rolePrompt("reviewer").includes("@crew-verify"))
+  assert.ok(rolePrompt("qa").includes("@crew-verify"))
 
   const withInstr = rolePrompt("developer", "Use pnpm, never npm.")
   assert.ok(withInstr.includes("Use pnpm, never npm."))
@@ -119,6 +128,70 @@ test("researcher, reviewer and QA never edit; QA browser allow follows roles.qa.
   assert.ok(!noBrowser.permissions.some((r) => r.action === "browser" && r.effect === "allow"), "qa browser:false has no browser allow")
 })
 
+test("devops is a worktree role with local validation allows, no push, no browser or verdict, and swarm agents", () => {
+  const defs = roleAgentDefs(DEFAULT_CONFIG, false, { worktreeRoot: "D:\\wt\\crew-T-2" })
+  const ops = defs.find((d) => d.id === "crew-devops")!
+  assert.equal(ops.hidden, true)
+  assert.equal(ops.mode, "subagent")
+  assert.ok(ops.system.includes("@crew-devops"))
+  assert.ok(ops.system.includes("@crew-verify"))
+  assert.ok(!ops.permissions.some((r) => r.action === "crew_verdict" && r.effect === "allow"), "devops does not return verdicts")
+  assert.ok(!ops.permissions.some((r) => r.action === "browser" && r.effect === "allow"), "devops has no browser")
+
+  const edits = ops.permissions.filter((r) => r.action === "edit")
+  const allow = edits.find((r) => r.effect === "allow")
+  assert.ok(allow && allow.resource.includes("wt/crew-T-2"), "edits are scoped to the worktree")
+  const noRoot = roleAgentDefs(DEFAULT_CONFIG, false).find((d) => d.id === "crew-devops")!
+  assert.ok(noRoot.permissions.filter((r) => r.action === "edit").every((r) => r.effect === "deny"))
+
+  const shellAllow = ops.permissions.filter((r) => r.action === "shell" && r.effect === "allow").map((r) => r.resource)
+  for (const pattern of [
+    "docker compose config*",
+    "docker build*",
+    "actionlint*",
+    "shellcheck *",
+    "terraform validate*",
+    "helm template*",
+    "kubectl apply --dry-run=client*",
+    "gh run list*",
+    "gh run view*",
+    "npm test",
+    "git status",
+    "git commit *",
+  ]) {
+    assert.ok(shellAllow.includes(pattern), `devops allows ${pattern}`)
+  }
+  for (const forbidden of ["kubectl apply*", "terraform apply*", "gh workflow run*", "ssh *", "docker run *", "npm install*", "git push*"]) {
+    assert.ok(!shellAllow.includes(forbidden), `devops does not auto-allow ${forbidden}`)
+  }
+  const shellDeny = ops.permissions.filter((r) => r.action === "shell" && r.effect === "deny")
+  assert.ok(shellDeny.some((r) => r.resource.startsWith("git push")), "devops denies git push")
+  const pushDenyIdx = ops.permissions.indexOf(shellDeny.find((r) => r.resource.startsWith("git push"))!)
+  const lastShellAllowIdx = ops.permissions.map((r) => r.action === "shell" && r.effect === "allow").lastIndexOf(true)
+  assert.ok(pushDenyIdx > lastShellAllowIdx)
+})
+
+test("developer and devops may spawn only the built-in explore and general subagents; read-only roles may not", () => {
+  const defs = roleAgentDefs(DEFAULT_CONFIG, false)
+  for (const id of ["crew-developer", "crew-devops"]) {
+    const d = defs.find((x) => x.id === id)!
+    const sub = d.permissions.filter((r) => r.action === "subagent")
+    const deny = sub.findIndex((r) => r.effect === "deny" && r.resource === "*")
+    const allowed = sub.filter((r) => r.effect === "allow").map((r) => r.resource).sort()
+    assert.deepEqual(allowed, ["explore", "general"], `${id} allows only explore and general`)
+    assert.ok(deny !== -1, `${id} keeps the wildcard subagent deny`)
+    for (const r of sub.filter((r) => r.effect === "allow")) {
+      assert.ok(sub.indexOf(r) > deny, `${id}: allow ${r.resource} comes after the wildcard deny (last match wins)`)
+    }
+  }
+  for (const id of ["crew-researcher", "crew-reviewer", "crew-qa"]) {
+    const d = defs.find((x) => x.id === id)!
+    const sub = d.permissions.filter((r) => r.action === "subagent")
+    assert.ok(sub.every((r) => r.effect === "deny"), `${id} cannot spawn subagents`)
+    assert.equal(sub.length, 1)
+  }
+})
+
 test("roleAgentDefs carries project instructions into the agent system prompt", () => {
   const cfg: CrewConfig = {
     ...DEFAULT_CONFIG,
@@ -157,7 +230,7 @@ test("registerRoles creates hidden role agents, preserves user-defined ones and 
     },
   }
   await registerRoles(ctx as unknown as Plugin.Context, DEFAULT_CONFIG)
-  assert.deepEqual([...store.keys()].sort(), ["crew-developer", "crew-qa", "crew-researcher", "crew-reviewer"])
+  assert.deepEqual([...store.keys()].sort(), ["crew-developer", "crew-devops", "crew-qa", "crew-researcher", "crew-reviewer"])
   const dev = store.get("crew-developer")!
   assert.equal(dev.hidden, true)
   assert.equal(dev.mode, "subagent")
@@ -255,4 +328,12 @@ test("shipPrompt gives the coordinator the full Crew loop and optional effective
   const withModels = shipPrompt("fix auth", "developer: opencode-go/deepseek-v4.1-flash")
   assert.ok(withModels.includes("developer: opencode-go/deepseek-v4.1-flash"))
   assert.ok(!shipPrompt("fix auth").includes("Effective models"))
+  assert.ok(p.includes("devops"), "ship prompt names the devops dispatch role")
+  assert.ok(p.includes("crew-verify") || p.includes("verification"), "ship prompt mentions verification")
+  const opsBrief = buildBrief(
+    { id: "T-4", title: "Add CI workflow", brief: "Run tests on PRs.", files: [".github/workflows/ci.yml"], role: "devops" },
+    { branch: "crew/T-4-add-ci-workflow", directory: "D:\\wt\\T-4" },
+  )
+  assert.ok(opsBrief.includes("crew/T-4-add-ci-workflow"))
+  assert.ok(opsBrief.includes("commit your work"))
 })

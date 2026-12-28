@@ -7,6 +7,7 @@ export const DEFAULT_CONFIG: CrewConfig = {
   roles: {
     researcher: { agent: "crew-researcher", model: null, instructions: "" },
     developer: { agent: "crew-developer", model: null, maxParallel: 4 },
+    devops: { agent: "crew-devops", model: null, maxParallel: 2 },
     reviewer: { agent: "crew-reviewer", model: null, maxRounds: 2 },
     qa: { agent: "crew-qa", model: null, commands: [], browser: true },
   },
@@ -22,6 +23,7 @@ function cloneConfig(c: CrewConfig): CrewConfig {
     roles: {
       researcher: { ...c.roles.researcher },
       developer: { ...c.roles.developer },
+      devops: { ...c.roles.devops },
       reviewer: { ...c.roles.reviewer },
       qa: { ...c.roles.qa, commands: [...c.roles.qa.commands] },
     },
@@ -104,6 +106,20 @@ export function parseCrewConfig(raw: unknown): { config: CrewConfig; errors: str
         }
       } else if ("developer" in roles && roles.developer !== undefined) {
         errors.push("roles.developer: expected an object")
+      }
+
+      if (isObj(roles.devops)) {
+        const r = roles.devops
+        if ("agent" in r) {
+          if (nonEmptyString(r.agent)) config.roles.devops.agent = r.agent
+          else errors.push("roles.devops.agent: expected a non-empty string")
+        }
+        if ("model" in r) parseModelField(r.model, "roles.devops.model", config.roles.devops, errors)
+        if ("maxParallel" in r) {
+          config.roles.devops.maxParallel = positiveInt(r.maxParallel, "roles.devops.maxParallel", config.roles.devops.maxParallel, errors)
+        }
+      } else if ("devops" in roles && roles.devops !== undefined) {
+        errors.push("roles.devops: expected an object")
       }
 
       if (isObj(roles.reviewer)) {

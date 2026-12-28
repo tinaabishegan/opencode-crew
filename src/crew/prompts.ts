@@ -1,4 +1,4 @@
-import type { RoleKey } from "./types.ts"
+import type { DispatchRole, RoleKey } from "./types.ts"
 
 /**
  * Role prompts and task briefs (spec §8.1, §8.6, §8.10).
@@ -15,8 +15,17 @@ import type { RoleKey } from "./types.ts"
 export const ROLE_SKILL: Record<RoleKey, string> = {
   researcher: "crew-research",
   developer: "crew-develop",
+  devops: "crew-devops",
   reviewer: "crew-review",
   qa: "crew-qa-e2e",
+}
+
+/** Shared verification skill loaded alongside the primary skill for roles that run or audit checks. */
+const ROLE_HELPER_SKILLS: Partial<Record<RoleKey, string>> = {
+  developer: "crew-verify",
+  devops: "crew-verify",
+  reviewer: "crew-verify",
+  qa: "crew-verify",
 }
 
 /** One-line core rules per role; the bundled skill has the full playbook. */
@@ -24,10 +33,12 @@ const ROLE_RULES: Record<RoleKey, string> = {
   researcher:
     "You are the Crew researcher: read-only investigation. Search and read the codebase, follow references, and report findings with file:line citations, confidence and open questions. Never edit files or run mutating commands.",
   developer:
-    "You are the Crew developer: implement exactly one task in your own git worktree on the branch in your brief. Stay inside the worktree, never `git push`, commit your work on your branch, and do not touch files outside the task's ownership.",
+    "You are the Crew developer: implement exactly one task in your own git worktree on the branch in your brief. Stay inside the worktree, never `git push`, commit your work on your branch, and do not touch files outside the task's ownership. When a task has independent workstreams you may swarm the built-in `explore` and `general` subagents; you own every edit, verification and commit, children stay inside your worktree and file claim, and swarms never nest.",
+  devops:
+    "You are the Crew DevOps agent: implement exactly one CI/CD, container, infrastructure or release-engineering task in your own git worktree on the branch in your brief. Stay inside the worktree, validate locally, never `git push` or run remote/deploy/destructive commands without approval, commit your work on your branch, and do not touch files outside the task's ownership. You may swarm the built-in `explore` and `general` subagents for parallel pipeline research; you own every edit, verification and commit, children stay inside your worktree and file claim, and swarms never nest.",
   reviewer:
-    "You are the Crew reviewer: review the task's diff in its worktree against the brief — correctness, edge cases, security, performance, tests, scope and style. You are read-only and never edit files. Finish by calling `crew_verdict` with pass or fail and actionable notes; a missing verdict counts as a failure.",
-  qa: "You are the Crew QA agent: verify the merged task end to end after the plugin ran the configured commands. Drive the changed flow with Playwright, collect evidence paths, never weaken a test to pass, never test production and never edit code. Finish by calling `crew_verdict` with pass or fail, notes and your evidence paths in `checks`; a missing verdict counts as a failure.",
+    "You are the Crew reviewer: review the task's diff in its worktree against the brief — correctness, edge cases, security, performance, tests, scope, CI impact and style. You are read-only and never edit files. Finish by calling `crew_verdict` with pass or fail and actionable notes; a missing verdict counts as a failure.",
+  qa: "You are the Crew QA agent: verify the merged task end to end after the plugin ran the configured commands. Independently re-check lint, types and tests, drive the changed flow with Playwright, collect evidence paths, never weaken a test to pass, never test production and never edit code. Finish by calling `crew_verdict` with pass or fail, notes and your evidence paths in `checks`; a missing verdict counts as a failure.",
 }
 
 /** The crew_update rule shared by every role prompt and brief. */
@@ -41,8 +52,10 @@ export const PRESENCE_RULE =
  * appended last when non-empty.
  */
 export function rolePrompt(role: RoleKey, instructions?: string): string {
+  const helper = ROLE_HELPER_SKILLS[role]
   const lines = [
     `Load and follow the \`@${ROLE_SKILL[role]}\` skill before you start — it is your playbook for this role.`,
+    ...(helper ? [`Before running or auditing any checks, also load and follow \`@${helper}\` — the shared verification playbook.`] : []),
     "",
     ROLE_RULES[role],
     "",
@@ -60,7 +73,7 @@ export interface BriefTask {
   title: string
   brief: string
   files: string[]
-  role?: "developer" | "researcher"
+  role?: DispatchRole
 }
 
 export interface BriefWorktree {
@@ -129,14 +142,15 @@ export function shipPrompt(task: string, modelsLine?: string): string {
   const lines = [
     `Use the Crew workflow for: ${text}`,
     "",
-    "Load and follow the `@crew-orchestrate` skill first.",
+    "Load and follow the `@crew-orchestrate` skill first; load `@crew-verify` for how done is checked and verified.",
     "Then:",
-    "1. Plan it and split it into non-overlapping tasks; give each developer task its `files` claim.",
-    "2. Dispatch with `crew_dispatch` (developers in their own worktrees; researchers for read-only investigation).",
+    "1. Plan it, state how done is verified, and split it into non-overlapping tasks; give each worktree task its `files` claim.",
+    "2. Dispatch with `crew_dispatch`: developers for product code, devops for CI/CD, containers and infrastructure, researchers for read-only investigation. Developers and devops work in their own worktrees; devops changes go through the same review and QA gates.",
     "3. When a worker reports done, call `crew_review`.",
     "4. Call `crew_merge` only after the review passes; QA runs automatically after merge.",
     "5. Use `crew_retry` on failed or stalled tasks when a fix is worth trying, `crew_abandon` when it is not.",
-    "6. Report the result to me: what landed, what passed and how, what failed and why.",
+    "6. When a correction repeats, build the lever: encode it in a check, lint rule or brief line instead of repeating it.",
+    "7. Report the result to me: what landed, what passed and how, what failed and why.",
     "",
     "Worker permission asks and questions come to you first: answer them with `crew_decide` or bring a real decision to me with `crew_escalate`.",
   ]

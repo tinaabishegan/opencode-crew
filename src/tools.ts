@@ -74,7 +74,7 @@ const MODEL_SCHEMA = {
   properties: {
     role: {
       type: "string",
-      enum: ["researcher", "developer", "reviewer", "qa", "all"],
+      enum: ["researcher", "developer", "devops", "reviewer", "qa", "all"],
       description: 'Which role to change; "all" sets every role. Omit to just show the table.',
     },
     model: {
@@ -200,14 +200,14 @@ const DISPATCH_SCHEMA = {
     },
     role: {
       type: "string",
-      enum: ["developer", "researcher"],
+      enum: ["developer", "devops", "researcher"],
       description:
-        'Default "developer": own git worktree and branch, commits the change. "researcher": read-only investigation in the main checkout, no worktree.',
+        'Default "developer": own git worktree and branch, commits the change. "devops": own git worktree for CI/CD, container, infrastructure and release-engineering changes, validated locally then reviewed and QA-gated like a developer. "researcher": read-only investigation in the main checkout, no worktree.',
     },
     files: {
       type: "array",
       items: { type: "string" },
-      description: "Advisory file ownership claim (e.g. [\"src/auth.ts\"]). Developer dispatch is refused if it overlaps another active task's claim.",
+      description: "Advisory file ownership claim (e.g. [\"src/auth.ts\"]). Worktree dispatch (developer or devops) is refused if it overlaps another active task's claim.",
     },
   },
   required: ["title", "brief"],
@@ -218,7 +218,7 @@ export function crewDispatchTool(engine: CrewEngine): ToolDef {
   return {
     name: "dispatch",
     description:
-      "Coordinator: start a task with a worker. Developers get their own git worktree + branch, a crew-developer session in it, and the task brief; researchers run read-only in the root checkout with crew-researcher. Returns { taskID, sessionID, branch?, model } immediately (stage building). Refuses beyond roles.developer.maxParallel active developers and when files overlap another active task.",
+      "Coordinator: start a task with a worker. Developers get their own git worktree + branch, a crew-developer session in it, and the task brief; devops workers get their own git worktree + branch with crew-devops for CI/CD, container, infrastructure and release-engineering changes and go through the same review and QA gates; researchers run read-only in the root checkout with crew-researcher. Returns { taskID, sessionID, branch?, model } immediately (stage building). Refuses beyond roles.developer.maxParallel active developers or roles.devops.maxParallel active devops tasks, and when files overlap another active worktree task.",
     input: DISPATCH_SCHEMA as unknown as Record<string, unknown>,
     execute: (input, context) => engine.dispatch(context.sessionID, input),
   }
@@ -267,7 +267,7 @@ export function crewReviewTool(engine: CrewEngine): ToolDef {
   return {
     name: "review",
     description:
-      "Coordinator: start the review round for a developer task that is in stage building and whose worker has finished. If the task's worktree has uncommitted changes or no commits beyond the merge target, the plugin asks the worker to commit and returns waiting_for_worker. Otherwise it moves the task to reviewing, creates a crew-reviewer session in the task worktree and prompts it to call crew_verdict. Returns status reviewing with the reviewer session id.",
+      "Coordinator: start the review round for a worktree task (developer or devops) that is in stage building and whose worker has finished. If the task's worktree has uncommitted changes or no commits beyond the merge target, the plugin asks the worker to commit and returns waiting_for_worker. Otherwise it moves the task to reviewing, creates a crew-reviewer session in the task worktree and prompts it to call crew_verdict. Returns status reviewing with the reviewer session id.",
     input: REVIEW_SCHEMA as unknown as Record<string, unknown>,
     execute: (input, context) => engine.reviewHandler(context.sessionID, input),
   }
