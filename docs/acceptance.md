@@ -812,13 +812,15 @@ Committed as `5edb1e6 add deep skill playbooks, devops role and swarm support` o
 (pushed to GitHub; includes the earlier `5bac363` devops engine/config/permissions and
 `c66e5c9` panel/model-picker commits).
 
-**Verified live.** `opencode plugin list` shows `crew` at `5edb1e6` from
-`github:tinaabishegan/opencode-crew#main`. After `opencode plugin update
-'github:tinaabishegan/opencode-crew#main'`, the running host service (`/api/plugin`) reports
-`crew` active from package target `github:tinaabishegan/opencode-crew#main` at version
-`5edb1e6...` with `server`, `rpc` and `gui` features; `/api/plugin/gui?id=crew` resolves its
-manifest to the cache copy `...\node_modules\opencode-crew\gui\plugin.toml` (version `1.1.0`)
-containing all seven skill directories. The host's live skill catalog reloaded with the new
+**Verified live.** `opencode plugin list` shows `crew` from
+`github:tinaabishegan/opencode-crew#main` (the CLI listing shows `5edb1e6`; the feature
+commit is `5edb1e6` and the final docs/eval commit is `53b7efe`). After `opencode plugin
+update 'github:tinaabishegan/opencode-crew#main'`, the running host service (`/api/plugin`)
+reports `crew` active from package target `github:tinaabishegan/opencode-crew#main` at
+version `53b7efe4af87bea80e9b5dbf600f7abd4ec1a9e6` with `server`, `rpc` and `gui` features;
+`/api/plugin/gui?id=crew` resolves its manifest to the cache copy
+`...\node_modules\opencode-crew\gui\plugin.toml` (version `1.1.0`), whose skills directory
+contains all seven skill folders. The host's live skill catalog reloaded with the new
 descriptions (including `crew-verify` and `crew-devops`). A fresh `/ship` run with a live
 DevOps task was not part of this pass; role routing, permissions and gates are covered by the
 283 tests.
